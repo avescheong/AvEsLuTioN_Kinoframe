@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent } from 'react';
 import {
   Cloud,
+  Columns2,
   Crosshair,
   Download,
   Droplets,
@@ -11,11 +12,15 @@ import {
   Loader2,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
   Snowflake,
   Sparkles,
   Swords,
+  Undo2,
   Upload,
+  Volume2,
+  VolumeX,
   Wind,
   X,
   Zap,
@@ -28,6 +33,7 @@ import {
   screenToFrameNorm,
 } from '../engine/motionCanvas';
 import type { CameraTransform } from '../engine/motionCanvas';
+import { ProceduralSoundEngine } from '../engine/soundEngine';
 import type {
   AspectRatio,
   EffectEmitter,
@@ -37,15 +43,26 @@ import type {
   SourceImage,
   StudioMode,
 } from '../types';
+import { TimelineTrack } from './TimelineTrack';
 
 interface StageViewportProps {
   selectedImages: SourceImage[];
   loadedElements: HTMLImageElement[];
   studioMode: StudioMode;
   motionSettings: MotionSettings;
+  isPlaying: boolean;
+  onTogglePlaying: () => void;
+  showPins: boolean;
+  onTogglePins: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   selectedEffectId: string | null;
   onSelectEffect: (id: string) => void;
   onMoveEffect: (id: string, x: number, y: number) => void;
+  onUpdateEffectTiming: (id: string, startPct: number, endPct: number) => void;
+  onToggleAudio: () => void;
   aiAspectRatio: AspectRatio;
   aiDurationLabel: string;
   activeClip: RenderedClip | null;
@@ -93,9 +110,19 @@ export function StageViewport({
   loadedElements,
   studioMode,
   motionSettings,
+  isPlaying,
+  onTogglePlaying,
+  showPins,
+  onTogglePins,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   selectedEffectId,
   onSelectEffect,
   onMoveEffect,
+  onUpdateEffectTiming,
+  onToggleAudio,
   aiAspectRatio,
   aiDurationLabel,
   activeClip,
@@ -110,17 +137,24 @@ export function StageViewport({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
 
-  const [isPlaying, setIsPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
-  const [showPins, setShowPins] = useState(true);
   const [showFocalPicker, setShowFocalPicker] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareSplitX, setCompareSplitX] = useState(0.5);
+  const [draggingSplit, setDraggingSplit] = useState(false);
   const [draggingEffectId, setDraggingEffectId] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
 
   const timeRef = useRef(0);
   const settingsRef = useRef(motionSettings);
   const elementsRef = useRef(loadedElements);
-  const camRef = useRef<CameraTransform>({ zoom: 1, offsetX: 0, offsetY: 0, rotation: 0 });
+  const compareRef = useRef<number | null>(null);
+  const isPlayingRef = useRef(isPlaying);
+  const audioUnlockedRef = useRef(audioUnlocked);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const soundEngineRef = useRef<ProceduralSoundEngine | null>(null);
+
   const [liveCam, setLiveCam] = useState<CameraTransform>({
     zoom: 1,
     offsetX: 0,
@@ -136,6 +170,52 @@ export function StageViewport({
     elementsRef.current = loadedElements;
   }, [loadedElements]);
 
+  useEffect(() => {
+    compareRef.current = compareMode ? compareSplitX : null;
+  }, [compareMode, compareSplitX]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    audioUnlockedRef.current = audioUnlocked;
+  }, [audioUnlocked]);
+
+  // Dispose Web Audio engine on unmount
+  useEffect(() => {
+    return () => {
+      soundEngineRef.current?.dispose();
+      soundEngineRef.current = null;
+      audioCtxRef.current?.close().catch(() => {});
+      audioCtxRef.current = null;
+    };
+  }, []);
+
+  const ensureLiveSoundEngine = async () => {
+    if (typeof AudioContext === 'undefined') return;
+    if (!audioCtxRef.current) {
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      soundEngineRef.current = new ProceduralSoundEngine(ctx, ctx.destination);
+    }
+    if (audioCtxRef.current.state === 'suspended') {
+      await audioCtxRef.current.resume().catch(() => {});
+    }
+    setAudioUnlocked(true);
+  };
+
+  const handleSoundButtonClick = async () => {
+    if (!audioUnlocked) {
+      await ensureLiveSoundEngine();
+      if (!motionSettings.audioEnabled) {
+        onToggleAudio();
+      }
+      return;
+    }
+    onToggleAudio();
+  };
+
   const activeAspectRatio: AspectRatio = activeClip
     ? activeClip.aspectRatio
     : studioMode === 'browser'
@@ -144,9 +224,12 @@ export function StageViewport({
 
   const { width: canvasW, height: canvasH } = getCanvasDimensions(motionSettings.aspectRatio);
 
-  // Live 60fps preview animation loop when in live canvas mode
+  // Live 60fps preview animation loop + synced procedural stereo audio
   useEffect(() => {
-    if (activeClip) return;
+    if (activeClip || studioMode !== 'browser') {
+      soundEngineRef.current?.update(0, settingsRef.current, false);
+      return;
+    }
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -158,8 +241,9 @@ export function StageViewport({
 
       const s = settingsRef.current;
       const imgs = elementsRef.current;
+      const playing = isPlayingRef.current && !isRenderingLocal && imgs.length > 0;
 
-      if (isPlaying && !isRenderingLocal && imgs.length > 0) {
+      if (playing) {
         timeRef.current = (timeRef.current + dt) % Math.max(1, s.durationSec);
       }
 
@@ -167,8 +251,7 @@ export function StageViewport({
       if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          const cam = renderMotionFrame(ctx, imgs, timeRef.current, s);
-          camRef.current = cam;
+          const cam = renderMotionFrame(ctx, imgs, timeRef.current, s, compareRef.current);
           if (now - lastUiSync > 50) {
             setCurrentTime(timeRef.current);
             setLiveCam(cam);
@@ -177,24 +260,33 @@ export function StageViewport({
         }
       }
 
+      if (soundEngineRef.current && audioUnlockedRef.current) {
+        soundEngineRef.current.update(timeRef.current, s, playing);
+      }
+
       rafId = requestAnimationFrame(frame);
     };
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [activeClip, isPlaying, isRenderingLocal, canvasW, canvasH]);
+  }, [activeClip, studioMode, isRenderingLocal, canvasW, canvasH]);
 
-  // Immediate redraw when paused and settings/images change
+  // Immediate redraw when paused and settings/images/compare split change
   useEffect(() => {
-    if (activeClip) return;
+    if (activeClip || studioMode !== 'browser') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const cam = renderMotionFrame(ctx, loadedElements, timeRef.current, motionSettings);
-    camRef.current = cam;
+    const cam = renderMotionFrame(
+      ctx,
+      loadedElements,
+      timeRef.current,
+      motionSettings,
+      compareMode ? compareSplitX : null
+    );
     setLiveCam(cam);
-  }, [activeClip, loadedElements, motionSettings]);
+  }, [activeClip, studioMode, loadedElements, motionSettings, compareMode, compareSplitX]);
 
   const handleScrub = (nextSec: number) => {
     timeRef.current = nextSec;
@@ -203,8 +295,13 @@ export function StageViewport({
     if (canvas) {
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        const cam = renderMotionFrame(ctx, loadedElements, nextSec, motionSettings);
-        camRef.current = cam;
+        const cam = renderMotionFrame(
+          ctx,
+          loadedElements,
+          nextSec,
+          motionSettings,
+          compareMode ? compareSplitX : null
+        );
         setLiveCam(cam);
       }
     }
@@ -212,7 +309,9 @@ export function StageViewport({
 
   const handleRestart = () => {
     handleScrub(0);
-    setIsPlaying(true);
+    if (!isPlaying) {
+      onTogglePlaying();
+    }
   };
 
   const pointerToFrameCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
@@ -233,6 +332,18 @@ export function StageViewport({
   };
 
   const handleStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    const box = stageBoxRef.current;
+    if (!box) return;
+
+    if (compareMode) {
+      const rect = box.getBoundingClientRect();
+      const sx = Math.max(0.05, Math.min(0.95, (event.clientX - rect.left) / rect.width));
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDraggingSplit(true);
+      setCompareSplitX(sx);
+      return;
+    }
+
     const coords = pointerToFrameCoords(event.clientX, event.clientY);
     if (!coords) return;
 
@@ -241,7 +352,6 @@ export function StageViewport({
       return;
     }
 
-    // If pins are visible and an effect is selected, clicking anywhere on the stage relocates it & lets you drag
     if (showPins && selectedEffectId) {
       event.currentTarget.setPointerCapture(event.pointerId);
       setDraggingEffectId(selectedEffectId);
@@ -250,6 +360,15 @@ export function StageViewport({
   };
 
   const handleStagePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (draggingSplit) {
+      const box = stageBoxRef.current;
+      if (!box) return;
+      const rect = box.getBoundingClientRect();
+      const sx = Math.max(0.05, Math.min(0.95, (event.clientX - rect.left) / rect.width));
+      setCompareSplitX(sx);
+      return;
+    }
+
     if (!draggingEffectId) return;
     const coords = pointerToFrameCoords(event.clientX, event.clientY);
     if (!coords) return;
@@ -257,11 +376,19 @@ export function StageViewport({
   };
 
   const handleStagePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (draggingSplit) {
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore
+      }
+      setDraggingSplit(false);
+    }
     if (draggingEffectId) {
       try {
         event.currentTarget.releasePointerCapture(event.pointerId);
       } catch {
-        // Ignore if capture already released
+        // Ignore
       }
       setDraggingEffectId(null);
     }
@@ -305,7 +432,11 @@ export function StageViewport({
 
   const headerMeta = activeClip
     ? `${activeClip.aspectRatio} · ${activeClip.durationLabel} · ${activeClip.resolutionLabel} · ${
-        activeClip.source === 'ai' ? 'Gemini Omni Flash' : 'Browser Motion'
+        activeClip.source === 'ai'
+          ? 'Gemini Omni Flash'
+          : activeClip.hasAudio
+            ? 'Local WebM + Audio'
+            : 'Local WebM'
       }`
     : studioMode === 'browser'
       ? `${motionSettings.aspectRatio} · ${motionSettings.durationSec}s · ${canvasW}×${canvasH} · ${enabledEffectCount} ${
@@ -315,6 +446,8 @@ export function StageViewport({
           selectedImages.length === 1 ? 'frame' : 'frames'
         }`;
 
+  const isLiveSoundActive = audioUnlocked && motionSettings.audioEnabled;
+
   return (
     <section
       className="flex flex-col flex-1 min-h-0"
@@ -323,7 +456,7 @@ export function StageViewport({
       onDrop={handleDrop}
     >
       {/* Clean unboxed monitor metadata header */}
-      <div className="flex flex-wrap items-baseline justify-between gap-4 pb-3 border-b border-[#222229]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#222229]">
         <div className="min-w-0">
           <h1 className="text-base font-semibold tracking-tight text-[#F4F4F6] truncate">
             {headerTitle}
@@ -331,7 +464,7 @@ export function StageViewport({
           <p className="text-xs font-mono tabular-nums text-[#8E8E9B] mt-0.5">{headerMeta}</p>
         </div>
 
-        <div className="flex items-center gap-2.5 text-xs shrink-0">
+        <div className="flex items-center gap-2 text-xs shrink-0 flex-wrap">
           {activeClip ? (
             <>
               <a
@@ -356,14 +489,55 @@ export function StageViewport({
           ) : (
             studioMode === 'browser' && (
               <>
+                <div className="flex items-center gap-1 mr-1">
+                  <button
+                    type="button"
+                    onClick={onUndo}
+                    disabled={!canUndo}
+                    title="Undo (Ctrl/Cmd+Z)"
+                    aria-label="Undo"
+                    className="p-1.5 rounded-md border border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onRedo}
+                    disabled={!canRedo}
+                    title="Redo (Ctrl/Cmd+Shift+Z)"
+                    aria-label="Redo"
+                    className="p-1.5 rounded-md border border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
-                    setShowPins((prev) => !prev);
+                    setCompareMode((prev) => !prev);
                     setShowFocalPicker(false);
                   }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    showPins && !showFocalPicker
+                    compareMode
+                      ? 'bg-[#F2B705]/15 text-[#F2B705] border border-[#F2B705]/40'
+                      : 'text-[#A1A1AF] hover:text-[#F4F4F6] border border-[#27272F]'
+                  }`}
+                >
+                  <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Compare</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTogglePins();
+                    setShowFocalPicker(false);
+                    setCompareMode(false);
+                  }}
+                  title="Toggle effect pins (H)"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    showPins && !showFocalPicker && !compareMode
                       ? 'bg-[#1D1D25] text-[#F4F4F6] border border-[#32323E]'
                       : 'text-[#A1A1AF] hover:text-[#F4F4F6] border border-[#27272F]'
                   }`}
@@ -373,12 +547,15 @@ export function StageViewport({
                   ) : (
                     <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
-                  <span>{showPins ? 'Pins Visible' : 'Pins Hidden'}</span>
+                  <span>{showPins ? 'Pins' : 'Hidden'}</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setShowFocalPicker((prev) => !prev)}
+                  onClick={() => {
+                    setShowFocalPicker((prev) => !prev);
+                    setCompareMode(false);
+                  }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                     showFocalPicker
                       ? 'bg-[#F2B705]/15 text-[#F2B705] border border-[#F2B705]/40'
@@ -386,7 +563,7 @@ export function StageViewport({
                   }`}
                 >
                   <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{showFocalPicker ? 'Aiming Camera' : 'Camera Aim'}</span>
+                  <span>{showFocalPicker ? 'Aiming' : 'Camera Aim'}</span>
                 </button>
               </>
             )
@@ -395,7 +572,7 @@ export function StageViewport({
       </div>
 
       {/* Main Darkroom Viewport */}
-      <div className="relative flex-1 min-h-[340px] lg:min-h-[460px] my-4 rounded-xl bg-[#050507] border border-[#222229] flex items-center justify-center overflow-hidden p-4">
+      <div className="relative flex-1 min-h-[320px] lg:min-h-[420px] my-3.5 rounded-xl bg-[#050507] border border-[#222229] flex items-center justify-center overflow-hidden p-4">
         {isDraggingFile && (
           <div className="absolute inset-3 z-20 rounded-lg border-2 border-dashed border-[#F2B705] bg-[#0A0A0C]/90 flex flex-col items-center justify-center gap-2 pointer-events-none">
             <Upload className="w-7 h-7 text-[#F2B705]" aria-hidden="true" />
@@ -416,7 +593,7 @@ export function StageViewport({
               autoPlay
               loop
               playsInline
-              className="max-h-[520px] w-full rounded-lg bg-black object-contain"
+              className="max-h-[480px] w-full rounded-lg bg-black object-contain"
               style={{
                 aspectRatio: activeAspectRatio === '16:9' ? '16 / 9' : '9 / 16',
               }}
@@ -433,7 +610,7 @@ export function StageViewport({
         ) : studioMode === 'ai' ? (
           <div
             className={`relative overflow-hidden rounded-lg bg-black border border-[#25252D] transition-all duration-200 ${
-              aiAspectRatio === '9:16' ? 'h-full max-h-[500px] aspect-[9/16]' : 'w-full max-w-[820px] aspect-video'
+              aiAspectRatio === '9:16' ? 'h-full max-h-[480px] aspect-[9/16]' : 'w-full max-w-[820px] aspect-video'
             }`}
           >
             {primaryImage && (
@@ -469,9 +646,15 @@ export function StageViewport({
             onPointerCancel={handleStagePointerUp}
             className={`relative overflow-hidden rounded-lg bg-black border border-[#25252D] select-none touch-none ${
               motionSettings.aspectRatio === '9:16'
-                ? 'h-full max-h-[500px] aspect-[9/16]'
+                ? 'h-full max-h-[480px] aspect-[9/16]'
                 : 'w-full max-w-[840px] aspect-video'
-            } ${showFocalPicker || (showPins && selectedEffectId) ? 'cursor-crosshair' : 'cursor-default'}`}
+            } ${
+              compareMode
+                ? 'cursor-ew-resize'
+                : showFocalPicker || (showPins && selectedEffectId)
+                  ? 'cursor-crosshair'
+                  : 'cursor-default'
+            }`}
           >
             <canvas
               ref={canvasRef}
@@ -480,9 +663,29 @@ export function StageViewport({
               className="w-full h-full block pointer-events-none"
             />
 
-            {/* Draggable Effect Placement Pins (never rendered in exported video) */}
+            {/* Before / After Wipe Handle */}
+            {compareMode && (
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 z-20"
+                style={{ left: `${compareSplitX * 100}%` }}
+              >
+                <div className="absolute inset-y-0 -left-[1px] w-[2px] bg-[#F2B705]" />
+                <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[#0A0A0C]/90 border border-[#F2B705] flex items-center justify-center text-[#F2B705]">
+                  <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </div>
+                <span className="absolute top-3 right-3 px-2 py-0.5 rounded bg-black/75 text-[11px] font-medium text-[#D4D4DC] whitespace-nowrap">
+                  Original
+                </span>
+                <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-black/75 text-[11px] font-medium text-[#F2B705] whitespace-nowrap">
+                  Animated VFX
+                </span>
+              </div>
+            )}
+
+            {/* Draggable Effect Placement Pins */}
             {showPins &&
               !showFocalPicker &&
+              !compareMode &&
               motionSettings.effects
                 .filter((emitter) => emitter.enabled)
                 .map((emitter) => {
@@ -534,10 +737,10 @@ export function StageViewport({
               </div>
             )}
 
-            {/* Quiet placement hint on bottom edge when pins are visible */}
-            {showPins && !showFocalPicker && motionSettings.effects.length > 0 && (
+            {/* Quiet placement hint */}
+            {showPins && !showFocalPicker && !compareMode && motionSettings.effects.length > 0 && (
               <div className="pointer-events-none absolute bottom-2.5 left-3 px-2.5 py-1 rounded bg-black/65 text-[11px] text-[#D4D4DC]">
-                Drag any pin or click frame to place selected effect · Pins are hidden on export
+                Drag any pin or click frame to place · Space to play · H to hide pins
               </div>
             )}
           </div>
@@ -549,6 +752,7 @@ export function StageViewport({
             <Loader2 className="w-7 h-7 text-[#F2B705] animate-spin mb-3" aria-hidden="true" />
             <p className="text-sm font-medium text-[#F4F4F6]">
               Rendering local WebM video ({canvasW}×{canvasH})
+              {motionSettings.audioEnabled ? ' with stereo VFX audio' : ''}
             </p>
             <p className="text-xs font-mono tabular-nums text-[#A1A1AF] mt-1">
               {localRenderProgress}% complete · {motionSettings.durationSec}s at 30 fps
@@ -583,49 +787,87 @@ export function StageViewport({
         )}
       </div>
 
-      {/* Live Timeline Transport Controls (Browser Motion live view) */}
+      {/* Live Timeline Transport Controls + Multi-Track Action Timeline */}
       {!activeClip && studioMode === 'browser' && selectedImages.length > 0 && (
-        <div className="flex items-center gap-4 pb-4 border-b border-[#222229]">
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsPlaying((p) => !p)}
-              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-              className="w-9 h-9 rounded-md bg-[#18181E] hover:bg-[#23232C] border border-[#2A2A34] flex items-center justify-center text-[#F4F4F6] transition-colors cursor-pointer"
-            >
-              {isPlaying ? (
-                <Pause className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <Play className="w-4 h-4 ml-0.5" aria-hidden="true" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={handleRestart}
-              aria-label="Restart preview"
-              className="w-9 h-9 rounded-md bg-[#141419] hover:bg-[#1E1E26] border border-[#24242E] flex items-center justify-center text-[#A1A1AF] hover:text-[#F4F4F6] transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            </button>
+        <>
+          <div className="flex items-center gap-3 pb-3 border-b border-[#222229]">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onTogglePlaying}
+                title="Play / Pause (Space)"
+                aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+                className="w-9 h-9 rounded-md bg-[#18181E] hover:bg-[#23232C] border border-[#2A2A34] flex items-center justify-center text-[#F4F4F6] transition-colors cursor-pointer"
+              >
+                {isPlaying ? (
+                  <Pause className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Play className="w-4 h-4 ml-0.5" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleRestart}
+                title="Restart timeline"
+                aria-label="Restart preview"
+                className="w-9 h-9 rounded-md bg-[#141419] hover:bg-[#1E1E26] border border-[#24242E] flex items-center justify-center text-[#A1A1AF] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleSoundButtonClick}
+                title={
+                  isLiveSoundActive
+                    ? 'Mute live VFX sound'
+                    : 'Enable live stereo VFX sound (also baked into export)'
+                }
+                aria-label={isLiveSoundActive ? 'Mute live VFX sound' : 'Enable live VFX sound'}
+                className={`inline-flex items-center gap-1.5 h-9 px-2.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  isLiveSoundActive
+                    ? 'bg-[#F2B705]/15 border-[#F2B705]/45 text-[#F2B705]'
+                    : 'bg-[#141419] hover:bg-[#1E1E26] border-[#24242E] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                }`}
+              >
+                {isLiveSoundActive ? (
+                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">
+                  {isLiveSoundActive ? 'SFX Live' : 'Hear SFX'}
+                </span>
+              </button>
+            </div>
+
+            <input
+              type="range"
+              min={0}
+              max={motionSettings.durationSec}
+              step={0.05}
+              value={Math.min(currentTime, motionSettings.durationSec)}
+              onChange={(e) => handleScrub(Number(e.target.value))}
+              aria-label="Timeline scrubber"
+              className="studio-slider flex-1"
+            />
+
+            <div className="text-xs font-mono tabular-nums text-[#A1A1AF] whitespace-nowrap shrink-0">
+              <span className="text-[#F4F4F6]">{formatTimecode(currentTime)}</span>
+              <span className="mx-1 text-[#52525E]">/</span>
+              <span>{formatTimecode(motionSettings.durationSec)}</span>
+            </div>
           </div>
 
-          <input
-            type="range"
-            min={0}
-            max={motionSettings.durationSec}
-            step={0.05}
-            value={Math.min(currentTime, motionSettings.durationSec)}
-            onChange={(e) => handleScrub(Number(e.target.value))}
-            aria-label="Timeline scrubber"
-            className="studio-slider flex-1"
+          <TimelineTrack
+            effects={motionSettings.effects}
+            durationSec={motionSettings.durationSec}
+            currentTime={currentTime}
+            selectedEffectId={selectedEffectId}
+            onSelectEffect={onSelectEffect}
+            onUpdateTiming={onUpdateEffectTiming}
+            onScrub={handleScrub}
           />
-
-          <div className="text-xs font-mono tabular-nums text-[#A1A1AF] whitespace-nowrap shrink-0">
-            <span className="text-[#F4F4F6]">{formatTimecode(currentTime)}</span>
-            <span className="mx-1 text-[#52525E]">/</span>
-            <span>{formatTimecode(motionSettings.durationSec)}</span>
-          </div>
-        </div>
+        </>
       )}
     </section>
   );

@@ -1,4 +1,5 @@
-import type { AspectRatio, EffectEmitter, MotionSettings } from '../types';
+import type { AspectRatio, ColorGradePreset, EffectEmitter, MotionSettings } from '../types';
+import { getEmitterEnvelope, ProceduralSoundEngine } from './soundEngine';
 
 export function getCanvasDimensions(aspectRatio: AspectRatio): { width: number; height: number } {
   return aspectRatio === '16:9'
@@ -103,7 +104,6 @@ export function computeCameraTransform(
     }
   }
 
-  // Clamp pan offsets relative to zoomed canvas bounds so edges stay covered
   const maxSafeX = Math.max(0, (w * zoom - w) * 0.48);
   const maxSafeY = Math.max(0, (h * zoom - h) * 0.48);
 
@@ -115,10 +115,6 @@ export function computeCameraTransform(
   };
 }
 
-/**
- * Projects a normalized frame coordinate (0..1) through the live camera transform
- * into normalized screen overlay coordinates (0..1) so draggable pins stay locked to the artwork.
- */
 export function frameToScreenNorm(
   nx: number,
   ny: number,
@@ -138,10 +134,6 @@ export function frameToScreenNorm(
   };
 }
 
-/**
- * Inverse-projects a normalized screen pointer coordinate (0..1) back into normalized
- * frame coordinate (0..1) so dragging pins feels 1:1 even while zoomed or panned.
- */
 export function screenToFrameNorm(
   sx: number,
   sy: number,
@@ -161,13 +153,55 @@ export function screenToFrameNorm(
   };
 }
 
+function getColorGradeFilter(grade: ColorGradePreset): string {
+  switch (grade) {
+    case 'dark-cavern':
+      return 'brightness(0.86) contrast(1.16) saturate(1.06)';
+    case 'ember-cinema':
+      return 'brightness(0.9) contrast(1.14) saturate(1.18) sepia(0.14)';
+    case 'frost-steel':
+      return 'brightness(0.92) contrast(1.12) saturate(0.84) hue-rotate(-8deg)';
+    case 'anime-pop':
+      return 'brightness(1.02) contrast(1.18) saturate(1.26)';
+    case 'original':
+    default:
+      return 'none';
+  }
+}
+
+function drawColorGradeWash(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  grade: ColorGradePreset
+) {
+  if (grade === 'original') return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'soft-light';
+  if (grade === 'dark-cavern') {
+    ctx.fillStyle = 'rgba(26, 22, 54, 0.34)';
+  } else if (grade === 'ember-cinema') {
+    const grad = ctx.createLinearGradient(0, h, w, 0);
+    grad.addColorStop(0, 'rgba(234, 88, 12, 0.24)');
+    grad.addColorStop(1, 'rgba(15, 23, 42, 0.26)');
+    ctx.fillStyle = grad;
+  } else if (grade === 'frost-steel') {
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+  } else if (grade === 'anime-pop') {
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.1)';
+  }
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
 function drawImageWithCamera(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
   w: number,
   h: number,
   cam: CameraTransform,
-  alpha = 1
+  alpha = 1,
+  filter = 'none'
 ) {
   const imgW = img.naturalWidth || img.width;
   const imgH = img.naturalHeight || img.height;
@@ -179,6 +213,9 @@ function drawImageWithCamera(
 
   ctx.save();
   ctx.globalAlpha = alpha;
+  if (filter !== 'none') {
+    ctx.filter = filter;
+  }
   ctx.translate(w / 2 + cam.offsetX, h / 2 + cam.offsetY);
   if (cam.rotation !== 0) {
     ctx.rotate(cam.rotation);
@@ -188,7 +225,7 @@ function drawImageWithCamera(
 }
 
 // ============================================================================
-// ELEMENTAL & ACTION EFFECT RENDERERS (Localized around emitter x, y, scale, rotation)
+// ELEMENTAL & ACTION EFFECT RENDERERS
 // ============================================================================
 
 function drawLightningSegment(
@@ -248,7 +285,6 @@ function renderThunderEmitter(
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // Electric plasma core bloom
   const glowR = radius * (1.1 + 0.25 * surge);
   const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
   grad.addColorStop(0, `rgba(255, 255, 255, ${0.55 * intensity * surge})`);
@@ -260,7 +296,6 @@ function renderThunderEmitter(
   ctx.arc(0, 0, glowR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Crackling radial bolts & incoming sky strike
   const boltCount = 3 + (rand() > 0.45 ? 2 : 0);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -272,19 +307,16 @@ function renderThunderEmitter(
     const y2 = Math.sin(angle) * len;
     const boltSeed = (bucket * 131 + seed + i * 47) >>> 0;
 
-    // Outer violet halo
     ctx.strokeStyle = `rgba(168, 85, 247, ${0.65 * intensity})`;
     ctx.shadowColor = 'rgba(192, 132, 252, 0.95)';
     ctx.shadowBlur = 16;
     drawLightningSegment(ctx, 0, 0, x2, y2, radius * 0.35, mulberry32(boltSeed), 4, 4.2);
 
-    // Hot white core
     ctx.strokeStyle = `rgba(252, 250, 255, ${0.95 * intensity})`;
     ctx.shadowBlur = 5;
     drawLightningSegment(ctx, 0, 0, x2, y2, radius * 0.35, mulberry32(boltSeed), 4, 1.5);
   }
 
-  // Electric sparks
   for (let i = 0; i < 14; i++) {
     const pRand = mulberry32((seed + i * 71) >>> 0);
     const life = (timeSec * (1.2 + pRand() * 1.4) + pRand()) % 1;
@@ -310,7 +342,6 @@ function renderFireEmitter(
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // Warm heat bloom
   const flicker = 0.85 + 0.15 * Math.sin(timeSec * 14.3 + seed);
   const heatGrad = ctx.createRadialGradient(0, -radius * 0.15, 0, 0, -radius * 0.15, radius * 1.5);
   heatGrad.addColorStop(0, `rgba(255, 215, 110, ${0.42 * intensity * flicker})`);
@@ -321,7 +352,6 @@ function renderFireEmitter(
   ctx.arc(0, -radius * 0.15, radius * 1.5, 0, Math.PI * 2);
   ctx.fill();
 
-  // Rising layered flame plumes
   const plumeCount = 26;
   for (let i = 0; i < plumeCount; i++) {
     const r = mulberry32((seed + i * 97) >>> 0);
@@ -356,7 +386,6 @@ function renderFireEmitter(
     ctx.fill();
   }
 
-  // Rising glowing sparks
   for (let i = 0; i < 24; i++) {
     const r = mulberry32((seed + 500 + i * 53) >>> 0);
     const life = (timeSec * (0.7 + r() * 0.9) + r()) % 1;
@@ -384,7 +413,6 @@ function renderWaterEmitter(
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // Aquatic cyan-blue glow
   const poolGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 1.25);
   poolGrad.addColorStop(0, `rgba(186, 230, 253, ${0.32 * intensity})`);
   poolGrad.addColorStop(0.5, `rgba(14, 165, 233, ${0.24 * intensity})`);
@@ -394,7 +422,6 @@ function renderWaterEmitter(
   ctx.arc(0, 0, radius * 1.25, 0, Math.PI * 2);
   ctx.fill();
 
-  // Swirling fluid wave ribbons
   ctx.lineCap = 'round';
   for (let w = 0; w < 4; w++) {
     const baseAngle = timeSec * (2.1 + w * 0.35) + (w * Math.PI) / 2 + seed;
@@ -418,7 +445,6 @@ function renderWaterEmitter(
     ctx.stroke();
   }
 
-  // Expanding water ripple rings
   for (let i = 0; i < 3; i++) {
     const phase = (timeSec * 0.75 + i / 3) % 1;
     const rr = radius * (0.15 + phase * 1.15);
@@ -430,7 +456,6 @@ function renderWaterEmitter(
     ctx.stroke();
   }
 
-  // Arcing water droplets & foam spray
   for (let i = 0; i < 30; i++) {
     const r = mulberry32((seed + 900 + i * 41) >>> 0);
     const life = (timeSec * (0.95 + r() * 0.85) + r()) % 1;
@@ -462,7 +487,6 @@ function renderIceEmitter(
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // Freezing pale-cyan frost mist
   const pulse = 0.85 + 0.15 * Math.sin(timeSec * 2.8 + seed);
   const mistGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 1.35);
   mistGrad.addColorStop(0, `rgba(240, 253, 255, ${0.42 * intensity * pulse})`);
@@ -474,11 +498,11 @@ function renderIceEmitter(
   ctx.arc(0, 0, radius * 1.35, 0, Math.PI * 2);
   ctx.fill();
 
-  // Sharp crystalline ice spikes radiating outward
   const shardCount = 8;
   for (let i = 0; i < shardCount; i++) {
     const r = mulberry32((seed + 1400 + i * 67) >>> 0);
-    const angle = (i / shardCount) * Math.PI * 2 + (r() - 0.5) * 0.28 + Math.sin(timeSec * 0.8) * 0.04;
+    const angle =
+      (i / shardCount) * Math.PI * 2 + (r() - 0.5) * 0.28 + Math.sin(timeSec * 0.8) * 0.04;
     const grow = 0.72 + 0.28 * Math.sin(timeSec * 2.4 + i * 1.1);
     const len = radius * (0.65 + r() * 0.6) * grow;
     const width = radius * (0.09 + r() * 0.07);
@@ -506,7 +530,6 @@ function renderIceEmitter(
     ctx.restore();
   }
 
-  // Sparkling frost snowflakes & crystal glints
   for (let i = 0; i < 24; i++) {
     const r = mulberry32((seed + 2000 + i * 29) >>> 0);
     const angle = r() * Math.PI * 2 + timeSec * (0.2 + r() * 0.35);
@@ -554,7 +577,6 @@ function renderEnergyEmitter(
   ctx.arc(0, 0, auraR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Swirling arcane energy rings
   ctx.lineCap = 'round';
   for (let i = 0; i < 3; i++) {
     const rot = timeSec * (1.8 + i * 0.7) * (i % 2 === 0 ? 1 : -1) + i * 2.1;
@@ -572,7 +594,6 @@ function renderEnergyEmitter(
     ctx.restore();
   }
 
-  // Expanding shockwave ripples
   for (let i = 0; i < 2; i++) {
     const phase = (timeSec * 0.65 + i * 0.5) % 1;
     const rr = radius * (0.2 + phase * 1.1);
@@ -585,7 +606,6 @@ function renderEnergyEmitter(
     ctx.stroke();
   }
 
-  // Orbiting golden/cyan motes
   for (let i = 0; i < 20; i++) {
     const r = mulberry32((seed + 2500 + i * 37) >>> 0);
     const life = (timeSec * (0.7 + r() * 0.6) + r()) % 1;
@@ -612,12 +632,11 @@ function renderSlashEmitter(
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // Periodic razor-fast anime blade slash
   const cycle = (timeSec * 1.15 + (seed % 100) / 100) % 1;
-  const flash = cycle < 0.25 ? Math.sin((cycle / 0.25) * Math.PI) : Math.max(0, 1 - (cycle - 0.25) * 2.1);
+  const flash =
+    cycle < 0.25 ? Math.sin((cycle / 0.25) * Math.PI) : Math.max(0, 1 - (cycle - 0.25) * 2.1);
 
   if (flash > 0.02) {
-    // Primary glowing crescent arc
     const sweep = Math.min(1, cycle * 3.5);
     const startA = -Math.PI * 0.72;
     const endA = startA + sweep * Math.PI * 1.15;
@@ -642,7 +661,6 @@ function renderSlashEmitter(
     ctx.stroke();
     ctx.restore();
 
-    // Central cross-star impact glint
     const starSize = radius * 0.75 * flash;
     const starGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, starSize * 0.5);
     starGrad.addColorStop(0, `rgba(255, 255, 255, ${0.85 * flash * intensity})`);
@@ -652,7 +670,6 @@ function renderSlashEmitter(
     ctx.arc(0, 0, starSize * 0.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Directional sparks flying along the cut
     for (let i = 0; i < 16; i++) {
       const r = mulberry32((seed + 3100 + i * 59) >>> 0);
       const dist = radius * (0.2 + cycle * (1.2 + r() * 0.9));
@@ -682,7 +699,6 @@ function renderWindEmitter(
   ctx.globalCompositeOperation = 'screen';
   ctx.lineCap = 'round';
 
-  // Sweeping air-stream ribbons
   for (let i = 0; i < 6; i++) {
     const r = mulberry32((seed + 3700 + i * 83) >>> 0);
     const life = (timeSec * (0.9 + r() * 0.65) + r()) % 1;
@@ -707,7 +723,6 @@ function renderWindEmitter(
     ctx.stroke();
   }
 
-  // Fast wind-streaked debris motes
   for (let i = 0; i < 18; i++) {
     const r = mulberry32((seed + 4100 + i * 43) >>> 0);
     const life = (timeSec * (1.3 + r() * 0.8) + r()) % 1;
@@ -763,15 +778,17 @@ function renderEffectEmitter(
   w: number,
   h: number,
   cam: CameraTransform,
-  timeSec: number
+  timeSec: number,
+  progress: number
 ) {
-  if (!emitter.enabled || emitter.intensity <= 0) return;
+  const envelope = getEmitterEnvelope(emitter, progress);
+  if (envelope <= 0.005) return;
 
   const pos = frameToScreenNorm(emitter.x, emitter.y, w, h, cam);
   const px = pos.x * w;
   const py = pos.y * h;
   const baseRadius = Math.min(w, h) * 0.22 * emitter.scale * cam.zoom;
-  const intensity = emitter.intensity / 100;
+  const intensity = (emitter.intensity / 100) * envelope;
   const seed = hashString(emitter.id);
 
   ctx.save();
@@ -831,25 +848,21 @@ function drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number, vigne
   ctx.restore();
 }
 
-export function renderMotionFrame(
+function renderCompositePass(
   ctx: CanvasRenderingContext2D,
   images: HTMLImageElement[],
-  timeSec: number,
+  clampedTime: number,
+  progress: number,
+  duration: number,
+  primaryCam: CameraTransform,
   settings: MotionSettings
-): CameraTransform {
+) {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
-  const duration = Math.max(1, settings.durationSec);
-  const clampedTime = Math.max(0, Math.min(duration, timeSec));
-  const progress = clampedTime / duration;
-
-  ctx.fillStyle = '#070709';
-  ctx.fillRect(0, 0, w, h);
-
-  const primaryCam = computeCameraTransform(w, h, progress, clampedTime, settings);
+  const gradeFilter = getColorGradeFilter(settings.colorGrade);
 
   if (images.length === 1) {
-    drawImageWithCamera(ctx, images[0], w, h, primaryCam, 1);
+    drawImageWithCamera(ctx, images[0], w, h, primaryCam, 1, gradeFilter);
   } else if (images.length > 1) {
     const segmentDur = duration / images.length;
     const rawIdx = Math.min(images.length - 1, Math.floor(clampedTime / segmentDur));
@@ -857,7 +870,7 @@ export function renderMotionFrame(
     const localProgress = Math.min(1, localTime / segmentDur);
     const segCam = computeCameraTransform(w, h, localProgress, clampedTime, settings);
 
-    drawImageWithCamera(ctx, images[rawIdx], w, h, segCam, 1);
+    drawImageWithCamera(ctx, images[rawIdx], w, h, segCam, 1, gradeFilter);
 
     const fadeDur = Math.min(0.65, segmentDur * 0.25);
     if (rawIdx < images.length - 1 && segmentDur - localTime < fadeDur) {
@@ -869,31 +882,89 @@ export function renderMotionFrame(
         w,
         h,
         nextCam,
-        Math.max(0, Math.min(1, nextAlpha))
+        Math.max(0, Math.min(1, nextAlpha)),
+        gradeFilter
       );
     }
   }
 
+  drawColorGradeWash(ctx, w, h, settings.colorGrade);
+
   for (const emitter of settings.effects) {
-    renderEffectEmitter(ctx, emitter, w, h, primaryCam, clampedTime);
+    renderEffectEmitter(ctx, emitter, w, h, primaryCam, clampedTime, progress);
   }
 
   drawVignette(ctx, w, h, settings.vignette);
+}
+
+export function renderMotionFrame(
+  ctx: CanvasRenderingContext2D,
+  images: HTMLImageElement[],
+  timeSec: number,
+  settings: MotionSettings,
+  compareSplitX: number | null = null
+): CameraTransform {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  const duration = Math.max(1, settings.durationSec);
+  const clampedTime = Math.max(0, Math.min(duration, timeSec));
+  const progress = clampedTime / duration;
+
+  ctx.fillStyle = '#070709';
+  ctx.fillRect(0, 0, w, h);
+
+  const primaryCam = computeCameraTransform(w, h, progress, clampedTime, settings);
+  if (images.length === 0) return primaryCam;
+
+  if (compareSplitX === null) {
+    renderCompositePass(ctx, images, clampedTime, progress, duration, primaryCam, settings);
+    return primaryCam;
+  }
+
+  // Before / After split-screen render: Left = raw static original, Right = animated VFX composite
+  const splitPx = Math.max(0, Math.min(w, compareSplitX * w));
+
+  // Left (Original)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, splitPx, h);
+  ctx.clip();
+  const neutralCam: CameraTransform = { zoom: 1, offsetX: 0, offsetY: 0, rotation: 0 };
+  drawImageWithCamera(ctx, images[0], w, h, neutralCam, 1, 'none');
+  ctx.restore();
+
+  // Right (Animated + Graded VFX)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(splitPx, 0, w - splitPx, h);
+  ctx.clip();
+  renderCompositePass(ctx, images, clampedTime, progress, duration, primaryCam, settings);
+  ctx.restore();
+
   return primaryCam;
 }
 
-export function pickSupportedWebmMimeType(): string {
-  const candidates = [
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
-  for (const mime of candidates) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
-      return mime;
+export function pickSupportedWebmMimeType(withAudio: boolean): { mimeType: string; supportsAudio: boolean } {
+  if (withAudio) {
+    const audioCandidates = [
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+    ];
+    for (const mime of audioCandidates) {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
+        return { mimeType: mime, supportsAudio: true };
+      }
     }
   }
-  return 'video/webm';
+
+  const videoCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  for (const mime of videoCandidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
+      return { mimeType: mime, supportsAudio: false };
+    }
+  }
+  return { mimeType: 'video/webm', supportsAudio: false };
 }
 
 export async function exportMotionVideo(
@@ -901,7 +972,7 @@ export async function exportMotionVideo(
   settings: MotionSettings,
   onProgress: (percent: number) => void,
   signal?: AbortSignal
-): Promise<{ blob: Blob; mimeType: string; thumbnailUrl: string }> {
+): Promise<{ blob: Blob; mimeType: string; thumbnailUrl: string; hasAudio: boolean }> {
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('This browser does not support MediaRecorder video export.');
   }
@@ -923,11 +994,46 @@ export async function exportMotionVideo(
 
   renderMotionFrame(ctx, images, 0, settings);
 
-  const mimeType = pickSupportedWebmMimeType();
-  const stream = canvas.captureStream(30);
-  const recorder = new MediaRecorder(stream, {
+  const wantsAudio =
+    settings.audioEnabled &&
+    settings.audioVolume > 0 &&
+    settings.effects.some((e) => e.enabled) &&
+    typeof AudioContext !== 'undefined';
+
+  const { mimeType, supportsAudio } = pickSupportedWebmMimeType(wantsAudio);
+  const videoStream = canvas.captureStream(30);
+
+  let audioCtx: AudioContext | null = null;
+  let soundEngine: ProceduralSoundEngine | null = null;
+  let combinedStream: MediaStream = videoStream;
+  let hasAudio = false;
+
+  if (wantsAudio && supportsAudio) {
+    try {
+      audioCtx = new AudioContext();
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
+      const audioDest = audioCtx.createMediaStreamDestination();
+      soundEngine = new ProceduralSoundEngine(audioCtx, audioDest);
+      combinedStream = new MediaStream([
+        ...videoStream.getVideoTracks(),
+        ...audioDest.stream.getAudioTracks(),
+      ]);
+      hasAudio = true;
+    } catch {
+      // Gracefully fall back to video-only stream if AudioContext cannot start
+      audioCtx = null;
+      soundEngine = null;
+      combinedStream = videoStream;
+      hasAudio = false;
+    }
+  }
+
+  const recorder = new MediaRecorder(combinedStream, {
     mimeType,
     videoBitsPerSecond: 8_000_000,
+    ...(hasAudio ? { audioBitsPerSecond: 128_000 } : {}),
   });
 
   const chunks: BlobPart[] = [];
@@ -954,7 +1060,9 @@ export async function exportMotionVideo(
 
     const cleanup = () => {
       cancelAnimationFrame(rafId);
-      stream.getTracks().forEach((track) => track.stop());
+      combinedStream.getTracks().forEach((track) => track.stop());
+      soundEngine?.dispose();
+      audioCtx?.close().catch(() => {});
     };
 
     if (signal) {
@@ -975,6 +1083,7 @@ export async function exportMotionVideo(
       const elapsedMs = now - startTime;
       const elapsedSec = Math.min(settings.durationSec, elapsedMs / 1000);
       renderMotionFrame(ctx, images, elapsedSec, settings);
+      soundEngine?.update(elapsedSec, settings, true);
       onProgress(Math.min(99, Math.round((elapsedMs / durationMs) * 100)));
 
       if (elapsedMs >= durationMs) {
@@ -994,5 +1103,5 @@ export async function exportMotionVideo(
   });
 
   const blob = await recordingDone;
-  return { blob, mimeType, thumbnailUrl };
+  return { blob, mimeType, thumbnailUrl, hasAudio };
 }

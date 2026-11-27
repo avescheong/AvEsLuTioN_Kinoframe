@@ -22,6 +22,13 @@ export type EffectType =
   | 'wind'
   | 'smoke';
 
+export type ColorGradePreset =
+  | 'original'
+  | 'dark-cavern'
+  | 'ember-cinema'
+  | 'frost-steel'
+  | 'anime-pop';
+
 export interface EffectEmitter {
   id: string;
   type: EffectType;
@@ -31,6 +38,8 @@ export interface EffectEmitter {
   scale: number; // 0.4 to 2.0
   intensity: number; // 0 to 100
   rotation: number; // -180 to 180 degrees
+  startPct: number; // 0 to 1 clip timeline start
+  endPct: number; // 0 to 1 clip timeline end
   enabled: boolean;
 }
 
@@ -53,6 +62,17 @@ export interface MotionSettings {
   focalY: number; // 0 to 1
   effects: EffectEmitter[];
   vignette: number; // 0 to 100
+  colorGrade: ColorGradePreset;
+  audioEnabled: boolean;
+  audioVolume: number; // 0 to 100
+}
+
+export interface MotionPreset {
+  id: string;
+  name: string;
+  builtIn?: boolean;
+  createdAt: number;
+  settings: Omit<MotionSettings, 'focalX' | 'focalY'>;
 }
 
 export interface AiVideoSettings {
@@ -71,6 +91,7 @@ export interface RenderedClip {
   aspectRatio: AspectRatio;
   durationLabel: string;
   resolutionLabel: string;
+  hasAudio?: boolean;
   createdAt: number;
   prompt?: string;
   interactionId?: string;

@@ -97,7 +97,11 @@ export function ExportsPanel({
                     <h2 className="text-sm font-semibold text-[#F4F4F6] truncate">{clip.title}</h2>
                     <p className="text-xs font-mono tabular-nums text-[#8E8E9B] mt-1">
                       {clip.aspectRatio} · {clip.durationLabel} · {clip.resolutionLabel} ·{' '}
-                      {clip.source === 'ai' ? 'Omni Flash' : 'Local WebM'}
+                      {clip.source === 'ai'
+                        ? 'Omni Flash'
+                        : clip.hasAudio
+                          ? 'Local WebM + Audio'
+                          : 'Local WebM'}
                     </p>
                   </div>
 

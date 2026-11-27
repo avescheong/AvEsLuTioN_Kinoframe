@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExportsPanel } from './components/ExportsPanel';
 import { EFFECT_CATALOG, InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
 import { StageViewport } from './components/StageViewport';
 import { TopBar } from './components/TopBar';
+import {
+  BUILT_IN_PRESETS,
+  cloneEffectsWithFreshIds,
+  extractPresetSettings,
+  loadCustomPresets,
+  saveCustomPresets,
+} from './data/presets';
 import { exportMotionVideo, getCanvasDimensions } from './engine/motionCanvas';
 import type {
   AiVideoSettings,
   EffectEmitter,
   EffectType,
+  MotionPreset,
   MotionSettings,
   NavSection,
   RenderedClip,
@@ -26,6 +34,19 @@ const INITIAL_USER_ARTWORK: SourceImage = {
 
 const INITIAL_EFFECTS: EffectEmitter[] = [
   {
+    id: 'fx-kai-energy-hands',
+    type: 'energy',
+    label: 'Energy 1',
+    x: 0.69,
+    y: 0.58,
+    scale: 1.15,
+    intensity: 88,
+    rotation: 0,
+    startPct: 0,
+    endPct: 1,
+    enabled: true,
+  },
+  {
     id: 'fx-kai-thunder-left',
     type: 'thunder',
     label: 'Thunder 1',
@@ -34,6 +55,8 @@ const INITIAL_EFFECTS: EffectEmitter[] = [
     scale: 0.95,
     intensity: 85,
     rotation: 0,
+    startPct: 0.12,
+    endPct: 0.96,
     enabled: true,
   },
   {
@@ -45,17 +68,8 @@ const INITIAL_EFFECTS: EffectEmitter[] = [
     scale: 0.85,
     intensity: 78,
     rotation: 0,
-    enabled: true,
-  },
-  {
-    id: 'fx-kai-energy-hands',
-    type: 'energy',
-    label: 'Energy 1',
-    x: 0.69,
-    y: 0.58,
-    scale: 1.15,
-    intensity: 88,
-    rotation: 0,
+    startPct: 0.28,
+    endPct: 1,
     enabled: true,
   },
 ];
@@ -69,6 +83,9 @@ const INITIAL_MOTION_SETTINGS: MotionSettings = {
   focalY: 0.56,
   effects: INITIAL_EFFECTS,
   vignette: 42,
+  colorGrade: 'dark-cavern',
+  audioEnabled: true,
+  audioVolume: 75,
 };
 
 const INITIAL_AI_SETTINGS: AiVideoSettings = {
@@ -78,6 +95,8 @@ const INITIAL_AI_SETTINGS: AiVideoSettings = {
   duration: '8s',
   resolution: '720p',
 };
+
+const MAX_HISTORY = 35;
 
 async function urlToBase64Payload(
   url: string,
@@ -119,11 +138,20 @@ export default function App() {
   const [loadedElements, setLoadedElements] = useState<HTMLImageElement[]>([]);
 
   const [motionSettings, setMotionSettings] = useState<MotionSettings>(INITIAL_MOTION_SETTINGS);
-  const [selectedEffectId, setSelectedEffectId] = useState<string | null>(
-    INITIAL_EFFECTS[2]?.id ?? null
-  );
-  const [aiSettings, setAiSettings] = useState<AiVideoSettings>(INITIAL_AI_SETTINGS);
+  const [historyPast, setHistoryPast] = useState<MotionSettings[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<MotionSettings[]>([]);
+  const lastHistoryPushRef = useRef<number>(0);
 
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [showPins, setShowPins] = useState(true);
+  const [selectedEffectId, setSelectedEffectId] = useState<string | null>(
+    INITIAL_EFFECTS[0]?.id ?? null
+  );
+  const [customPresets, setCustomPresets] = useState<MotionPreset[]>(() => loadCustomPresets());
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const [aiSettings, setAiSettings] = useState<AiVideoSettings>(INITIAL_AI_SETTINGS);
   const [clips, setClips] = useState<RenderedClip[]>([]);
   const [activeClipId, setActiveClipId] = useState<string | null>(null);
 
@@ -134,6 +162,63 @@ export default function App() {
 
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  const updateMotionWithHistory = useCallback(
+    (updater: (prev: MotionSettings) => MotionSettings, coalesceMs = 0) => {
+      setMotionSettings((prev) => {
+        const next = updater(prev);
+        if (next === prev) return prev;
+        const now = Date.now();
+        if (coalesceMs === 0 || now - lastHistoryPushRef.current > coalesceMs) {
+          setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), prev]);
+          setHistoryFuture([]);
+          lastHistoryPushRef.current = now;
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((past) => {
+      if (past.length === 0) return past;
+      const previous = past[past.length - 1];
+      setMotionSettings((current) => {
+        setHistoryFuture((future) => [current, ...future.slice(0, MAX_HISTORY - 1)]);
+        return previous;
+      });
+      return past.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((future) => {
+      if (future.length === 0) return future;
+      const next = future[0];
+      setMotionSettings((current) => {
+        setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), current]);
+        return next;
+      });
+      return future.slice(1);
+    });
+  }, []);
+
+  // Persist custom presets to localStorage whenever they change
+  useEffect(() => {
+    saveCustomPresets(customPresets);
+  }, [customPresets]);
 
   const selectedImages = useMemo(
     () => images.filter((img) => img.selected),
@@ -148,9 +233,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     Promise.all(
-      selectedImages.map((img) =>
-        loadImageElement(img.url).catch(() => null)
-      )
+      selectedImages.map((img) => loadImageElement(img.url).catch(() => null))
     ).then((results) => {
       if (cancelled) return;
       setLoadedElements(results.filter((el): el is HTMLImageElement => el !== null));
@@ -159,6 +242,64 @@ export default function App() {
       cancelled = true;
     };
   }, [selectedImages]);
+
+  const handleDeleteEffect = useCallback(
+    (id: string) => {
+      updateMotionWithHistory((prev) => {
+        const remaining = prev.effects.filter((e) => e.id !== id);
+        if (selectedEffectId === id) {
+          setSelectedEffectId(remaining[remaining.length - 1]?.id ?? null);
+        }
+        return { ...prev, effects: remaining };
+      });
+    },
+    [selectedEffectId, updateMotionWithHistory]
+  );
+
+  // Studio keyboard shortcuts (Space, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, H, Delete)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      if (isTyping) return;
+
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+      if (mod && event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (studioMode !== 'browser' || activeNav === 'exports' || activeClipId) return;
+
+      if (event.code === 'Space') {
+        event.preventDefault();
+        setIsPlaying((p) => !p);
+      } else if (event.key.toLowerCase() === 'h') {
+        event.preventDefault();
+        setShowPins((p) => !p);
+      } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedEffectId) {
+        event.preventDefault();
+        handleDeleteEffect(selectedEffectId);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [studioMode, activeNav, activeClipId, selectedEffectId, handleUndo, handleRedo, handleDeleteEffect]);
 
   const handleSelectNav = (nav: NavSection) => {
     setActiveNav(nav);
@@ -184,7 +325,7 @@ export default function App() {
     const baseName = EFFECT_CATALOG.find((c) => c.type === type)?.label || type;
     const id = `fx-${type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    setMotionSettings((prev) => {
+    updateMotionWithHistory((prev) => {
       const sameTypeCount = prev.effects.filter((e) => e.type === type).length;
       const offsetStep = (prev.effects.length % 5) * 0.06;
       const newEmitter: EffectEmitter = {
@@ -196,6 +337,8 @@ export default function App() {
         scale: 1.0,
         intensity: 85,
         rotation: type === 'slash' ? -22 : 0,
+        startPct: 0,
+        endPct: 1,
         enabled: true,
       };
       return {
@@ -204,30 +347,45 @@ export default function App() {
       };
     });
     setSelectedEffectId(id);
+    setShowPins(true);
     setActiveClipId(null);
   };
 
   const handleUpdateEffect = (id: string, patch: Partial<EffectEmitter>) => {
-    setMotionSettings((prev) => ({
-      ...prev,
-      effects: prev.effects.map((item) =>
-        item.id === id ? { ...item, ...patch } : item
-      ),
-    }));
+    updateMotionWithHistory(
+      (prev) => ({
+        ...prev,
+        effects: prev.effects.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      }),
+      450
+    );
   };
 
   const handleMoveEffect = (id: string, x: number, y: number) => {
-    setMotionSettings((prev) => ({
-      ...prev,
-      effects: prev.effects.map((item) =>
-        item.id === id ? { ...item, x, y } : item
-      ),
-    }));
+    updateMotionWithHistory(
+      (prev) => ({
+        ...prev,
+        effects: prev.effects.map((item) => (item.id === id ? { ...item, x, y } : item)),
+      }),
+      450
+    );
+  };
+
+  const handleUpdateEffectTiming = (id: string, startPct: number, endPct: number) => {
+    updateMotionWithHistory(
+      (prev) => ({
+        ...prev,
+        effects: prev.effects.map((item) =>
+          item.id === id ? { ...item, startPct, endPct } : item
+        ),
+      }),
+      450
+    );
   };
 
   const handleDuplicateEffect = (id: string) => {
     const newId = `fx-dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setMotionSettings((prev) => {
+    updateMotionWithHistory((prev) => {
       const source = prev.effects.find((e) => e.id === id);
       if (!source) return prev;
       const baseName = EFFECT_CATALOG.find((c) => c.type === source.type)?.label || source.type;
@@ -247,19 +405,65 @@ export default function App() {
     setSelectedEffectId(newId);
   };
 
-  const handleDeleteEffect = (id: string) => {
-    setMotionSettings((prev) => {
-      const remaining = prev.effects.filter((e) => e.id !== id);
-      if (selectedEffectId === id) {
-        setSelectedEffectId(remaining[remaining.length - 1]?.id ?? null);
-      }
-      return { ...prev, effects: remaining };
-    });
+  const handleClearEffects = () => {
+    updateMotionWithHistory((prev) => ({ ...prev, effects: [] }));
+    setSelectedEffectId(null);
   };
 
-  const handleClearEffects = () => {
-    setMotionSettings((prev) => ({ ...prev, effects: [] }));
-    setSelectedEffectId(null);
+  // Custom Presets CRUD
+  const handleSavePreset = (name: string) => {
+    const preset: MotionPreset = {
+      id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      createdAt: Date.now(),
+      settings: extractPresetSettings(motionSettings),
+    };
+    setCustomPresets((prev) => [preset, ...prev]);
+    showToast(`Saved preset "${name}"`);
+  };
+
+  const handleApplyPreset = (preset: MotionPreset) => {
+    const clonedEffects = cloneEffectsWithFreshIds(preset.settings.effects);
+    updateMotionWithHistory((prev) => ({
+      ...prev,
+      aspectRatio: preset.settings.aspectRatio,
+      durationSec: preset.settings.durationSec,
+      cameraPreset: preset.settings.cameraPreset,
+      motionIntensity: preset.settings.motionIntensity,
+      vignette: preset.settings.vignette,
+      colorGrade: preset.settings.colorGrade || 'original',
+      audioEnabled: preset.settings.audioEnabled ?? prev.audioEnabled,
+      audioVolume: preset.settings.audioVolume ?? prev.audioVolume,
+      effects: clonedEffects,
+    }));
+    setSelectedEffectId(clonedEffects[0]?.id ?? null);
+    setActiveClipId(null);
+    showToast(`Applied "${preset.name}"`);
+  };
+
+  const handleUpdatePreset = (id: string) => {
+    setCustomPresets((prev) =>
+      prev.map((p) =>
+        p.id === id ? { ...p, settings: extractPresetSettings(motionSettings) } : p
+      )
+    );
+    const target = customPresets.find((p) => p.id === id);
+    showToast(`Updated "${target?.name || 'preset'}"`);
+  };
+
+  const handleRenamePreset = (id: string, nextName: string) => {
+    setCustomPresets((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, name: nextName } : p))
+    );
+    showToast(`Renamed preset to "${nextName}"`);
+  };
+
+  const handleDeletePreset = (id: string) => {
+    const target = customPresets.find((p) => p.id === id);
+    setCustomPresets((prev) => prev.filter((p) => p.id !== id));
+    if (target) {
+      showToast(`Deleted "${target.name}"`);
+    }
   };
 
   const handleUploadFiles = (fileList: FileList) => {
@@ -332,7 +536,7 @@ export default function App() {
     localAbortRef.current = controller;
 
     try {
-      const { blob, mimeType, thumbnailUrl } = await exportMotionVideo(
+      const { blob, mimeType, thumbnailUrl, hasAudio } = await exportMotionVideo(
         loadedElements,
         motionSettings,
         (percent) => setLocalRenderProgress(percent),
@@ -351,12 +555,14 @@ export default function App() {
         aspectRatio: motionSettings.aspectRatio,
         durationLabel: `${motionSettings.durationSec}s`,
         resolutionLabel: `${width}×${height}`,
+        hasAudio,
         createdAt: Date.now(),
         thumbnailUrl,
       };
 
       setClips((prev) => [newClip, ...prev]);
       setActiveClipId(newClip.id);
+      showToast(hasAudio ? 'Rendered WebM video with stereo audio' : 'Rendered WebM video');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Local video render failed.';
       if (msg !== 'Render cancelled.') {
@@ -589,7 +795,7 @@ export default function App() {
         />
       ) : (
         <main className="flex-1 flex flex-col lg:flex-row min-h-0">
-          {/* Left/Center Main Cinema Stage + Filmstrip */}
+          {/* Left/Center Main Cinema Stage + Multi-Track Timeline + Filmstrip */}
           <div className="flex-1 min-w-0 flex flex-col p-6">
             {localError && (
               <div
@@ -612,15 +818,30 @@ export default function App() {
               loadedElements={loadedElements}
               studioMode={studioMode}
               motionSettings={motionSettings}
+              isPlaying={isPlaying}
+              onTogglePlaying={() => setIsPlaying((p) => !p)}
+              showPins={showPins}
+              onTogglePins={() => setShowPins((p) => !p)}
+              canUndo={historyPast.length > 0}
+              canRedo={historyFuture.length > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
               selectedEffectId={selectedEffectId}
               onSelectEffect={setSelectedEffectId}
               onMoveEffect={handleMoveEffect}
+              onUpdateEffectTiming={handleUpdateEffectTiming}
+              onToggleAudio={() =>
+                updateMotionWithHistory((prev) => ({
+                  ...prev,
+                  audioEnabled: !prev.audioEnabled,
+                }))
+              }
               aiAspectRatio={aiSettings.aspectRatio}
               aiDurationLabel={aiSettings.duration}
               activeClip={activeClip}
               onExitClipPreview={() => setActiveClipId(null)}
               onUpdateFocalPoint={(x, y) =>
-                setMotionSettings((prev) => ({ ...prev, focalX: x, focalY: y }))
+                updateMotionWithHistory((prev) => ({ ...prev, focalX: x, focalY: y }), 450)
               }
               onFilesDropped={handleUploadFiles}
               isRenderingLocal={isRenderingLocal}
@@ -643,7 +864,7 @@ export default function App() {
             onChangeMode={handleChangeMode}
             motionSettings={motionSettings}
             onChangeMotion={(patch) =>
-              setMotionSettings((prev) => ({ ...prev, ...patch }))
+              updateMotionWithHistory((prev) => ({ ...prev, ...patch }), 450)
             }
             selectedEffectId={selectedEffectId}
             onSelectEffect={setSelectedEffectId}
@@ -652,6 +873,13 @@ export default function App() {
             onDuplicateEffect={handleDuplicateEffect}
             onDeleteEffect={handleDeleteEffect}
             onClearEffects={handleClearEffects}
+            customPresets={customPresets}
+            builtInPresets={BUILT_IN_PRESETS}
+            onSavePreset={handleSavePreset}
+            onApplyPreset={handleApplyPreset}
+            onUpdatePreset={handleUpdatePreset}
+            onRenamePreset={handleRenamePreset}
+            onDeletePreset={handleDeletePreset}
             aiSettings={aiSettings}
             onChangeAi={(patch) =>
               setAiSettings((prev) => ({ ...prev, ...patch }))
@@ -667,6 +895,17 @@ export default function App() {
             onExtendAiClip={handleExtendAiClip}
           />
         </main>
+      )}
+
+      {/* Quiet studio feedback toast */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-md bg-[#181820] border border-[#32323F] text-xs font-medium text-[#F4F4F6] shadow-lg"
+        >
+          {toastMessage}
+        </div>
       )}
     </div>
   );
