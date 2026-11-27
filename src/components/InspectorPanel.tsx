@@ -1,0 +1,758 @@
+import { useState } from 'react';
+import {
+  AlertCircle,
+  Cloud,
+  Copy,
+  Droplets,
+  Eye,
+  EyeOff,
+  Film,
+  Flame,
+  Loader2,
+  Sliders,
+  Snowflake,
+  Sparkles,
+  Swords,
+  Trash2,
+  Wand2,
+  Wind,
+  Zap,
+} from 'lucide-react';
+import type {
+  AiVideoSettings,
+  AspectRatio,
+  CameraPreset,
+  EffectEmitter,
+  EffectType,
+  MotionSettings,
+  RenderedClip,
+  StudioMode,
+} from '../types';
+
+interface InspectorPanelProps {
+  studioMode: StudioMode;
+  onChangeMode: (mode: StudioMode) => void;
+  motionSettings: MotionSettings;
+  onChangeMotion: (patch: Partial<MotionSettings>) => void;
+  selectedEffectId: string | null;
+  onSelectEffect: (id: string) => void;
+  onAddEffect: (type: EffectType) => void;
+  onUpdateEffect: (id: string, patch: Partial<EffectEmitter>) => void;
+  onDuplicateEffect: (id: string) => void;
+  onDeleteEffect: (id: string) => void;
+  onClearEffects: () => void;
+  aiSettings: AiVideoSettings;
+  onChangeAi: (patch: Partial<AiVideoSettings>) => void;
+  selectedCount: number;
+  isRenderingLocal: boolean;
+  onRenderLocal: () => void;
+  isGeneratingAi: boolean;
+  aiError: string | null;
+  onGenerateAi: () => void;
+  activeAiClip: RenderedClip | null;
+  onEditAiClip: (instruction: string) => void;
+  onExtendAiClip: (instruction: string, duration: '5s' | '10s') => void;
+}
+
+const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
+  { id: 'push-in', label: 'Push In' },
+  { id: 'pull-out', label: 'Pull Out' },
+  { id: 'pan-right', label: 'Pan Right' },
+  { id: 'pan-left', label: 'Pan Left' },
+  { id: 'orbit', label: 'Arc Orbit' },
+  { id: 'impact-shake', label: 'Impact Shake' },
+];
+
+export const EFFECT_CATALOG: Array<{ type: EffectType; label: string }> = [
+  { type: 'thunder', label: 'Thunder' },
+  { type: 'fire', label: 'Fire' },
+  { type: 'water', label: 'Water' },
+  { type: 'ice', label: 'Ice' },
+  { type: 'energy', label: 'Energy' },
+  { type: 'slash', label: 'Blade Slash' },
+  { type: 'wind', label: 'Wind' },
+  { type: 'smoke', label: 'Smoke' },
+];
+
+const AI_PROMPT_PRESETS: Array<{ label: string; prompt: string }> = [
+  {
+    label: 'Lightning Surge',
+    prompt:
+      'Violet lightning arcs violently across the knight’s armor while golden-cyan energy spirals outward from his hands; cloak and spiky blond hair whip in the cavern wind with a dramatic slow push-in camera.',
+  },
+  {
+    label: 'Fire & Embers',
+    prompt:
+      'Roaring flames erupt around the subject as glowing sparks spiral upward, dynamic heat shimmer and dramatic camera push-in.',
+  },
+  {
+    label: 'Ice & Frost',
+    prompt:
+      'Crystalline frost spreads across the ground with swirling glacial mist, shimmering ice shards orbiting the action pose in slow motion.',
+  },
+];
+
+function EffectIcon({ type }: { type: EffectType }) {
+  const cls = 'w-3.5 h-3.5 shrink-0';
+  switch (type) {
+    case 'thunder':
+      return <Zap className={`${cls} text-purple-300`} aria-hidden="true" />;
+    case 'fire':
+      return <Flame className={`${cls} text-orange-300`} aria-hidden="true" />;
+    case 'water':
+      return <Droplets className={`${cls} text-sky-300`} aria-hidden="true" />;
+    case 'ice':
+      return <Snowflake className={`${cls} text-cyan-200`} aria-hidden="true" />;
+    case 'energy':
+      return <Sparkles className={`${cls} text-amber-300`} aria-hidden="true" />;
+    case 'slash':
+      return <Swords className={`${cls} text-amber-200`} aria-hidden="true" />;
+    case 'wind':
+      return <Wind className={`${cls} text-emerald-200`} aria-hidden="true" />;
+    case 'smoke':
+      return <Cloud className={`${cls} text-slate-300`} aria-hidden="true" />;
+  }
+}
+
+export function InspectorPanel({
+  studioMode,
+  onChangeMode,
+  motionSettings,
+  onChangeMotion,
+  selectedEffectId,
+  onSelectEffect,
+  onAddEffect,
+  onUpdateEffect,
+  onDuplicateEffect,
+  onDeleteEffect,
+  onClearEffects,
+  aiSettings,
+  onChangeAi,
+  selectedCount,
+  isRenderingLocal,
+  onRenderLocal,
+  isGeneratingAi,
+  aiError,
+  onGenerateAi,
+  activeAiClip,
+  onEditAiClip,
+  onExtendAiClip,
+}: InspectorPanelProps) {
+  const [followUpPrompt, setFollowUpPrompt] = useState('');
+  const [extendDuration, setExtendDuration] = useState<'5s' | '10s'>('5s');
+
+  const aspectOptions: Array<{ value: AspectRatio; label: string }> = [
+    { value: '16:9', label: '16:9 Landscape' },
+    { value: '9:16', label: '9:16 Portrait' },
+  ];
+
+  const selectedEffect =
+    motionSettings.effects.find((item) => item.id === selectedEffectId) ?? null;
+
+  return (
+    <aside className="w-full lg:w-[410px] xl:w-[430px] shrink-0 bg-[#121216] border-t lg:border-t-0 lg:border-l border-[#222229] flex flex-col">
+      {/* Mode Switcher */}
+      <div className="p-5 border-b border-[#222229]">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0A0A0C] border border-[#222229]">
+          <button
+            type="button"
+            onClick={() => onChangeMode('browser')}
+            className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              studioMode === 'browser'
+                ? 'bg-[#1F1F27] text-[#F4F4F6]'
+                : 'text-[#8E8E9B] hover:text-[#D4D4DC]'
+            }`}
+          >
+            Browser Motion
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeMode('ai')}
+            className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              studioMode === 'ai'
+                ? 'bg-[#1F1F27] text-[#F4F4F6]'
+                : 'text-[#8E8E9B] hover:text-[#D4D4DC]'
+            }`}
+          >
+            AI Video
+          </button>
+        </div>
+        <p className="text-xs text-[#8E8E9B] mt-2.5 leading-relaxed">
+          {studioMode === 'browser'
+            ? 'Add elemental & action effects, drag pins directly on the frame to position them, and export WebM for free.'
+            : 'Generative image-to-video powered by gemini-omni-1.2-flash via the Gemini Interactions API.'}
+        </p>
+      </div>
+
+      {/* Inspector Controls */}
+      <div className="flex-1 overflow-y-auto p-5 space-y-6">
+        {studioMode === 'browser' ? (
+          <>
+            {/* Add Elemental / Action Effect Palette */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium text-[#D4D4DC]">Add Action Effect</span>
+                <span className="text-[11px] text-[#8E8E9B]">Click to spawn on stage</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {EFFECT_CATALOG.map((item) => (
+                  <button
+                    key={item.type}
+                    type="button"
+                    onClick={() => onAddEffect(item.type)}
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium bg-[#17171D] hover:bg-[#202029] border border-[#27272F] hover:border-[#F2B705]/60 text-[#E4E4EC] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <EffectIcon type={item.type} />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Active Effect Layers List */}
+            <div className="pt-4 border-t border-[#222229]">
+              <div className="flex items-center justify-between mb-2.5">
+                <span className="text-xs font-medium text-[#D4D4DC]">
+                  Placed Effects ({motionSettings.effects.length})
+                </span>
+                {motionSettings.effects.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearEffects}
+                    className="text-[11px] text-[#8E8E9B] hover:text-red-400 transition-colors cursor-pointer"
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+
+              {motionSettings.effects.length === 0 ? (
+                <p className="text-xs text-[#7D7D8A] py-3">
+                  No effects placed yet. Pick Thunder, Fire, Water, Ice, or another effect above to place it on your photo.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {motionSettings.effects.map((emitter) => {
+                    const isSelected = emitter.id === selectedEffectId;
+                    return (
+                      <div
+                        key={emitter.id}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border transition-colors ${
+                          isSelected
+                            ? 'bg-[#1D1D26] border-[#F2B705]'
+                            : 'bg-[#15151B] border-[#24242C] hover:border-[#343440]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectEffect(emitter.id)}
+                          className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                        >
+                          <EffectIcon type={emitter.type} />
+                          <span
+                            className={`text-xs font-medium truncate ${
+                              emitter.enabled ? 'text-[#F4F4F6]' : 'text-[#6D6D7A] line-through'
+                            }`}
+                          >
+                            {emitter.label}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-[#7D7D8A] shrink-0">
+                            {Math.round(emitter.x * 100)},{Math.round(emitter.y * 100)}
+                          </span>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateEffect(emitter.id, { enabled: !emitter.enabled })
+                            }
+                            aria-label={emitter.enabled ? `Hide ${emitter.label}` : `Show ${emitter.label}`}
+                            className="p-1 text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+                          >
+                            {emitter.enabled ? (
+                              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDuplicateEffect(emitter.id)}
+                            aria-label={`Duplicate ${emitter.label}`}
+                            className="p-1 text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteEffect(emitter.id)}
+                            aria-label={`Remove ${emitter.label}`}
+                            className="p-1 text-[#8E8E9B] hover:text-red-400 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Selected Effect Fine-Tuning */}
+              {selectedEffect && (
+                <div className="mt-4 pt-4 border-t border-[#222229] space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#F4F4F6]">
+                      <EffectIcon type={selectedEffect.type} />
+                      <span>{selectedEffect.label} Controls</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateEffect(selectedEffect.id, { x: 0.5, y: 0.5, rotation: 0 })
+                      }
+                      className="text-[11px] text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+                    >
+                      Center
+                    </button>
+                  </div>
+
+                  {/* X / Y Position Sliders (in addition to direct canvas drag) */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] mb-1">
+                        <span className="text-[#A1A1AF]">Position X</span>
+                        <span className="font-mono tabular-nums text-[#F4F4F6]">
+                          {Math.round(selectedEffect.x * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        value={Math.round(selectedEffect.x * 100)}
+                        onChange={(e) =>
+                          onUpdateEffect(selectedEffect.id, { x: Number(e.target.value) / 100 })
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] mb-1">
+                        <span className="text-[#A1A1AF]">Position Y</span>
+                        <span className="font-mono tabular-nums text-[#F4F4F6]">
+                          {Math.round(selectedEffect.y * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        value={Math.round(selectedEffect.y * 100)}
+                        onChange={(e) =>
+                          onUpdateEffect(selectedEffect.id, { y: Number(e.target.value) / 100 })
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Size / Scale */}
+                  <div>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="text-[#A1A1AF]">Effect Size</span>
+                      <span className="font-mono tabular-nums text-[#F4F4F6]">
+                        {Math.round(selectedEffect.scale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={40}
+                      max={200}
+                      value={Math.round(selectedEffect.scale * 100)}
+                      onChange={(e) =>
+                        onUpdateEffect(selectedEffect.id, { scale: Number(e.target.value) / 100 })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+
+                  {/* Intensity */}
+                  <div>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="text-[#A1A1AF]">Intensity</span>
+                      <span className="font-mono tabular-nums text-[#F4F4F6]">
+                        {selectedEffect.intensity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      value={selectedEffect.intensity}
+                      onChange={(e) =>
+                        onUpdateEffect(selectedEffect.id, { intensity: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+
+                  {/* Angle / Rotation */}
+                  <div>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="text-[#A1A1AF]">Angle</span>
+                      <span className="font-mono tabular-nums text-[#F4F4F6]">
+                        {selectedEffect.rotation}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      value={selectedEffect.rotation}
+                      onChange={(e) =>
+                        onUpdateEffect(selectedEffect.id, { rotation: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Camera & Format */}
+            <div className="pt-4 border-t border-[#222229] space-y-5">
+              <div>
+                <label className="block text-xs font-medium text-[#D4D4DC] mb-2">
+                  Aspect Ratio
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {aspectOptions.map((opt) => {
+                    const active = motionSettings.aspectRatio === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => onChangeMotion({ aspectRatio: opt.value })}
+                        className={`px-3 py-2 rounded-md text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#F2B705]/12 border-[#F2B705] text-[#F4F4F6]'
+                            : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-xs font-medium text-[#D4D4DC]">Duration</label>
+                  <span className="text-xs font-mono tabular-nums text-[#8E8E9B]">
+                    {motionSettings.durationSec}s · 30 fps
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {[4, 6, 8, 12].map((sec) => {
+                    const active = motionSettings.durationSec === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => onChangeMotion({ durationSec: sec })}
+                        className={`py-2 rounded-md text-xs font-mono tabular-nums border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#F2B705]/12 border-[#F2B705] text-[#F4F4F6]'
+                            : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#D4D4DC] mb-2">
+                  Camera Motion
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {CAMERA_PRESETS.map((preset) => {
+                    const active = motionSettings.cameraPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onChangeMotion({ cameraPreset: preset.id })}
+                        className={`px-3 py-2 rounded-md text-xs font-medium border text-left transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#1E1E26] border-[#F2B705] text-[#F4F4F6]'
+                            : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-3 mt-3.5">
+                  <div>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="text-[#A1A1AF]">Motion Intensity</span>
+                      <span className="font-mono tabular-nums text-[#F4F4F6]">
+                        {motionSettings.motionIntensity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={motionSettings.motionIntensity}
+                      onChange={(e) =>
+                        onChangeMotion({ motionIntensity: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="text-[#A1A1AF]">Cinema Vignette</span>
+                      <span className="font-mono tabular-nums text-[#F4F4F6]">
+                        {motionSettings.vignette}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={motionSettings.vignette}
+                      onChange={(e) => onChangeMotion({ vignette: Number(e.target.value) })}
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Paid model notice */}
+            <div className="p-3.5 rounded-lg bg-[#17171D] border border-[#27272F] text-xs text-[#B5B5C3] space-y-2">
+              <p className="leading-relaxed">
+                AI video generation uses <span className="font-mono text-[#F4F4F6]">gemini-omni-1.2-flash</span>, which requires a billing-enabled API key in AI Studio Settings &gt; Secrets.
+              </p>
+              <button
+                type="button"
+                onClick={() => onChangeMode('browser')}
+                className="text-[#F2B705] hover:text-[#F7C734] font-medium transition-colors cursor-pointer"
+              >
+                Use Browser Motion for free local video rendering
+              </button>
+            </div>
+
+            {/* Motion Prompt */}
+            <div>
+              <label htmlFor="ai-motion-prompt" className="block text-xs font-medium text-[#D4D4DC] mb-2">
+                Motion Prompt
+              </label>
+              <textarea
+                id="ai-motion-prompt"
+                rows={4}
+                value={aiSettings.prompt}
+                onChange={(e) => onChangeAi({ prompt: e.target.value })}
+                placeholder="Describe camera movement, character animation, lighting, and atmosphere..."
+                className="w-full rounded-lg bg-[#0A0A0C] border border-[#27272F] focus:border-[#F2B705] focus:outline-none p-3 text-sm text-[#F4F4F6] placeholder:text-[#636370] resize-none leading-relaxed"
+              />
+              <div className="flex flex-wrap gap-x-4 gap-y-1.5 mt-2">
+                {AI_PROMPT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => onChangeAi({ prompt: preset.prompt })}
+                    className="text-xs text-[#8E8E9B] hover:text-[#F2B705] underline underline-offset-4 decoration-[#3A3A46] hover:decoration-[#F2B705] transition-colors cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Aspect Ratio */}
+            <div>
+              <label className="block text-xs font-medium text-[#D4D4DC] mb-2">
+                Aspect Ratio
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {aspectOptions.map((opt) => {
+                  const active = aiSettings.aspectRatio === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onChangeAi({ aspectRatio: opt.value })}
+                      className={`px-3 py-2 rounded-md text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-[#F2B705]/12 border-[#F2B705] text-[#F4F4F6]'
+                          : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Duration & Resolution */}
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#D4D4DC] mb-2">Duration</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['5s', '8s', '10s', '15s'] as const).map((dur) => {
+                    const active = aiSettings.duration === dur;
+                    return (
+                      <button
+                        key={dur}
+                        type="button"
+                        onClick={() => onChangeAi({ duration: dur })}
+                        className={`py-1.5 rounded-md text-xs font-mono tabular-nums border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#F2B705]/12 border-[#F2B705] text-[#F4F4F6]'
+                            : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                        }`}
+                      >
+                        {dur}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#D4D4DC] mb-2">Resolution</label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {(['720p', '1080p'] as const).map((res) => {
+                    const active = aiSettings.resolution === res;
+                    return (
+                      <button
+                        key={res}
+                        type="button"
+                        onClick={() => onChangeAi({ resolution: res })}
+                        className={`py-1.5 rounded-md text-xs font-mono tabular-nums border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#F2B705]/12 border-[#F2B705] text-[#F4F4F6]'
+                            : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                        }`}
+                      >
+                        {res}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Error display */}
+            {aiError && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-lg bg-red-950/40 border border-red-500/35 text-xs text-red-200 flex items-start gap-2.5"
+              >
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1.5">
+                  <p className="font-medium text-red-100">AI Generation Failed</p>
+                  <p className="leading-relaxed text-red-200/90">{aiError}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Multi-turn Edit / Extend when an AI clip is active */}
+            {activeAiClip && activeAiClip.interactionId && (
+              <div className="pt-4 border-t border-[#222229] space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[#D4D4DC]">Edit or Extend Clip</span>
+                  <span className="text-[11px] font-mono text-[#8E8E9B]">Multi-turn</span>
+                </div>
+                <textarea
+                  rows={2}
+                  value={followUpPrompt}
+                  onChange={(e) => setFollowUpPrompt(e.target.value)}
+                  placeholder="Describe an edit (e.g. 'Add falling snow') or how the scene continues..."
+                  className="w-full rounded-lg bg-[#0A0A0C] border border-[#27272F] focus:border-[#F2B705] focus:outline-none p-2.5 text-xs text-[#F4F4F6] placeholder:text-[#636370] resize-none"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isGeneratingAi || !followUpPrompt.trim()}
+                    onClick={() => onEditAiClip(followUpPrompt)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md bg-[#1B1B22] hover:bg-[#262630] border border-[#2F2F3B] text-xs font-medium text-[#F4F4F6] disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Edit Clip</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGeneratingAi}
+                    onClick={() => onExtendAiClip(followUpPrompt, extendDuration)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md bg-[#1B1B22] hover:bg-[#262630] border border-[#2F2F3B] text-xs font-medium text-[#F4F4F6] disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Extend +{extendDuration}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExtendDuration((d) => (d === '5s' ? '10s' : '5s'))}
+                    className="py-2 px-2.5 rounded-md bg-[#0A0A0C] border border-[#27272F] text-xs font-mono tabular-nums text-[#A1A1AF] hover:text-[#F4F4F6] cursor-pointer"
+                    title="Toggle extension length"
+                  >
+                    {extendDuration}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Bottom Action Footer */}
+      <div className="p-5 border-t border-[#222229] bg-[#101014]">
+        {studioMode === 'browser' ? (
+          <button
+            type="button"
+            disabled={selectedCount === 0 || isRenderingLocal}
+            onClick={onRenderLocal}
+            className="w-full py-2.5 px-4 rounded-md bg-[#F2B705] hover:bg-[#F7C734] disabled:opacity-45 disabled:cursor-not-allowed text-[#0A0A0C] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            {isRenderingLocal ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Film className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span>{isRenderingLocal ? 'Rendering WebM...' : 'Render Local Video (.webm)'}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={selectedCount === 0 || isGeneratingAi}
+            onClick={onGenerateAi}
+            className="w-full py-2.5 px-4 rounded-md bg-[#F2B705] hover:bg-[#F7C734] disabled:opacity-45 disabled:cursor-not-allowed text-[#0A0A0C] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            {isGeneratingAi ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span>{isGeneratingAi ? 'Generating Video...' : 'Generate AI Video'}</span>
+          </button>
+        )}
+      </div>
+    </aside>
+  );
+}

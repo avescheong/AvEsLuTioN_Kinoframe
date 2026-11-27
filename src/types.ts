@@ -1,0 +1,78 @@
+export type AspectRatio = '16:9' | '9:16';
+
+export type StudioMode = 'browser' | 'ai';
+
+export type NavSection = 'stage' | 'motion' | 'ai' | 'exports';
+
+export type CameraPreset =
+  | 'push-in'
+  | 'pull-out'
+  | 'pan-right'
+  | 'pan-left'
+  | 'orbit'
+  | 'impact-shake';
+
+export type EffectType =
+  | 'thunder'
+  | 'fire'
+  | 'water'
+  | 'ice'
+  | 'energy'
+  | 'slash'
+  | 'wind'
+  | 'smoke';
+
+export interface EffectEmitter {
+  id: string;
+  type: EffectType;
+  label: string;
+  x: number; // 0 to 1 normalized in frame space
+  y: number; // 0 to 1 normalized in frame space
+  scale: number; // 0.4 to 2.0
+  intensity: number; // 0 to 100
+  rotation: number; // -180 to 180 degrees
+  enabled: boolean;
+}
+
+export interface SourceImage {
+  id: string;
+  name: string;
+  url: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  selected: boolean;
+}
+
+export interface MotionSettings {
+  aspectRatio: AspectRatio;
+  durationSec: number;
+  cameraPreset: CameraPreset;
+  motionIntensity: number; // 0 to 100
+  focalX: number; // 0 to 1
+  focalY: number; // 0 to 1
+  effects: EffectEmitter[];
+  vignette: number; // 0 to 100
+}
+
+export interface AiVideoSettings {
+  prompt: string;
+  aspectRatio: AspectRatio;
+  duration: '5s' | '8s' | '10s' | '15s';
+  resolution: '720p' | '1080p';
+}
+
+export interface RenderedClip {
+  id: string;
+  title: string;
+  source: 'browser' | 'ai';
+  videoUrl: string;
+  mimeType: string;
+  aspectRatio: AspectRatio;
+  durationLabel: string;
+  resolutionLabel: string;
+  createdAt: number;
+  prompt?: string;
+  interactionId?: string;
+  thumbnailUrl?: string;
+}

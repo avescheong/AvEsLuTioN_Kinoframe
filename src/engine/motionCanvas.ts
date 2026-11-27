@@ -1,0 +1,998 @@
+import type { AspectRatio, EffectEmitter, MotionSettings } from '../types';
+
+export function getCanvasDimensions(aspectRatio: AspectRatio): { width: number; height: number } {
+  return aspectRatio === '16:9'
+    ? { width: 1280, height: 720 }
+    : { width: 720, height: 1280 };
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hashString(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export interface CameraTransform {
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+  rotation: number;
+}
+
+export function computeCameraTransform(
+  w: number,
+  h: number,
+  progress: number,
+  timeSec: number,
+  settings: MotionSettings
+): CameraTransform {
+  const intensity = settings.motionIntensity / 100;
+  const eased = easeInOutCubic(Math.min(1, Math.max(0, progress)));
+
+  let zoom = 1.06 + intensity * 0.08;
+  let offsetX = 0;
+  let offsetY = 0;
+  let rotation = 0;
+
+  const maxZoomBoost = 0.22 * intensity;
+  const panSpan = 0.08 * intensity;
+
+  switch (settings.cameraPreset) {
+    case 'push-in': {
+      zoom = 1.03 + eased * maxZoomBoost;
+      offsetX = (0.5 - settings.focalX) * w * eased * 0.18 * intensity;
+      offsetY = (0.5 - settings.focalY) * h * eased * 0.18 * intensity;
+      break;
+    }
+    case 'pull-out': {
+      zoom = 1.03 + (1 - eased) * maxZoomBoost;
+      offsetX = (0.5 - settings.focalX) * w * (1 - eased) * 0.18 * intensity;
+      offsetY = (0.5 - settings.focalY) * h * (1 - eased) * 0.18 * intensity;
+      break;
+    }
+    case 'pan-right': {
+      zoom = 1.12 + intensity * 0.08;
+      offsetX = (0.5 - eased) * w * panSpan * 2.2;
+      offsetY = Math.sin(eased * Math.PI) * h * 0.015 * intensity;
+      break;
+    }
+    case 'pan-left': {
+      zoom = 1.12 + intensity * 0.08;
+      offsetX = (eased - 0.5) * w * panSpan * 2.2;
+      offsetY = Math.sin(eased * Math.PI) * h * 0.015 * intensity;
+      break;
+    }
+    case 'orbit': {
+      const angle = progress * Math.PI * 2;
+      zoom = 1.1 + (0.04 + 0.03 * Math.sin(angle)) * intensity;
+      offsetX = Math.sin(angle) * w * 0.035 * intensity;
+      offsetY = Math.cos(angle * 2) * h * 0.02 * intensity;
+      rotation = Math.sin(angle) * 0.016 * intensity;
+      break;
+    }
+    case 'impact-shake': {
+      zoom = 1.08 + eased * maxZoomBoost * 0.9;
+      const pulse = Math.pow(Math.abs(Math.sin(timeSec * 2.2)), 4);
+      const shakeAmp = (4 + 14 * pulse) * intensity;
+      offsetX =
+        (0.5 - settings.focalX) * w * eased * 0.14 * intensity +
+        Math.sin(timeSec * 47.3) * shakeAmp;
+      offsetY =
+        (0.5 - settings.focalY) * h * eased * 0.14 * intensity +
+        Math.cos(timeSec * 53.7) * shakeAmp * 0.85;
+      rotation = Math.sin(timeSec * 31.1) * 0.008 * pulse * intensity;
+      break;
+    }
+  }
+
+  // Clamp pan offsets relative to zoomed canvas bounds so edges stay covered
+  const maxSafeX = Math.max(0, (w * zoom - w) * 0.48);
+  const maxSafeY = Math.max(0, (h * zoom - h) * 0.48);
+
+  return {
+    zoom,
+    offsetX: Math.max(-maxSafeX, Math.min(maxSafeX, offsetX)),
+    offsetY: Math.max(-maxSafeY, Math.min(maxSafeY, offsetY)),
+    rotation,
+  };
+}
+
+/**
+ * Projects a normalized frame coordinate (0..1) through the live camera transform
+ * into normalized screen overlay coordinates (0..1) so draggable pins stay locked to the artwork.
+ */
+export function frameToScreenNorm(
+  nx: number,
+  ny: number,
+  w: number,
+  h: number,
+  cam: CameraTransform
+): { x: number; y: number } {
+  const dx = (nx - 0.5) * w * cam.zoom;
+  const dy = (ny - 0.5) * h * cam.zoom;
+  const cos = Math.cos(cam.rotation);
+  const sin = Math.sin(cam.rotation);
+  const rx = dx * cos - dy * sin;
+  const ry = dx * sin + dy * cos;
+  return {
+    x: (w * 0.5 + cam.offsetX + rx) / w,
+    y: (h * 0.5 + cam.offsetY + ry) / h,
+  };
+}
+
+/**
+ * Inverse-projects a normalized screen pointer coordinate (0..1) back into normalized
+ * frame coordinate (0..1) so dragging pins feels 1:1 even while zoomed or panned.
+ */
+export function screenToFrameNorm(
+  sx: number,
+  sy: number,
+  w: number,
+  h: number,
+  cam: CameraTransform
+): { x: number; y: number } {
+  const px = sx * w - (w * 0.5 + cam.offsetX);
+  const py = sy * h - (h * 0.5 + cam.offsetY);
+  const cos = Math.cos(-cam.rotation);
+  const sin = Math.sin(-cam.rotation);
+  const ux = (px * cos - py * sin) / cam.zoom;
+  const uy = (px * sin + py * cos) / cam.zoom;
+  return {
+    x: Math.max(0.03, Math.min(0.97, ux / w + 0.5)),
+    y: Math.max(0.03, Math.min(0.97, uy / h + 0.5)),
+  };
+}
+
+function drawImageWithCamera(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  w: number,
+  h: number,
+  cam: CameraTransform,
+  alpha = 1
+) {
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (!imgW || !imgH) return;
+
+  const baseScale = Math.max(w / imgW, h / imgH);
+  const drawW = imgW * baseScale * cam.zoom;
+  const drawH = imgH * baseScale * cam.zoom;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(w / 2 + cam.offsetX, h / 2 + cam.offsetY);
+  if (cam.rotation !== 0) {
+    ctx.rotate(cam.rotation);
+  }
+  ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+}
+
+// ============================================================================
+// ELEMENTAL & ACTION EFFECT RENDERERS (Localized around emitter x, y, scale, rotation)
+// ============================================================================
+
+function drawLightningSegment(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  displacement: number,
+  rand: () => number,
+  depth: number,
+  lineWidth: number
+) {
+  if (depth === 0) {
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    return;
+  }
+
+  const midX = (x1 + x2) * 0.5 + (rand() - 0.5) * displacement;
+  const midY = (y1 + y2) * 0.5 + (rand() - 0.5) * displacement;
+
+  drawLightningSegment(ctx, x1, y1, midX, midY, displacement * 0.55, rand, depth - 1, lineWidth);
+  drawLightningSegment(ctx, midX, midY, x2, y2, displacement * 0.55, rand, depth - 1, lineWidth);
+
+  if (depth >= 2 && rand() > 0.6) {
+    const branchX = midX + (rand() - 0.5) * displacement * 1.45;
+    const branchY = midY + (rand() - 0.5) * displacement * 1.45;
+    drawLightningSegment(
+      ctx,
+      midX,
+      midY,
+      branchX,
+      branchY,
+      displacement * 0.45,
+      rand,
+      depth - 2,
+      Math.max(0.8, lineWidth * 0.55)
+    );
+  }
+}
+
+function renderThunderEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  const bucket = Math.floor(timeSec * 14);
+  const rand = mulberry32((bucket * 9973 + seed) >>> 0);
+  const surge = 0.65 + 0.35 * Math.sin(timeSec * 9.5 + seed);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  // Electric plasma core bloom
+  const glowR = radius * (1.1 + 0.25 * surge);
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
+  grad.addColorStop(0, `rgba(255, 255, 255, ${0.55 * intensity * surge})`);
+  grad.addColorStop(0.28, `rgba(192, 132, 252, ${0.42 * intensity})`);
+  grad.addColorStop(0.65, `rgba(124, 58, 237, ${0.16 * intensity})`);
+  grad.addColorStop(1, 'rgba(124, 58, 237, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crackling radial bolts & incoming sky strike
+  const boltCount = 3 + (rand() > 0.45 ? 2 : 0);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (let i = 0; i < boltCount; i++) {
+    const angle = (i / boltCount) * Math.PI * 2 + (rand() - 0.5) * 0.9;
+    const len = radius * (0.95 + rand() * 0.85);
+    const x2 = Math.cos(angle) * len;
+    const y2 = Math.sin(angle) * len;
+    const boltSeed = (bucket * 131 + seed + i * 47) >>> 0;
+
+    // Outer violet halo
+    ctx.strokeStyle = `rgba(168, 85, 247, ${0.65 * intensity})`;
+    ctx.shadowColor = 'rgba(192, 132, 252, 0.95)';
+    ctx.shadowBlur = 16;
+    drawLightningSegment(ctx, 0, 0, x2, y2, radius * 0.35, mulberry32(boltSeed), 4, 4.2);
+
+    // Hot white core
+    ctx.strokeStyle = `rgba(252, 250, 255, ${0.95 * intensity})`;
+    ctx.shadowBlur = 5;
+    drawLightningSegment(ctx, 0, 0, x2, y2, radius * 0.35, mulberry32(boltSeed), 4, 1.5);
+  }
+
+  // Electric sparks
+  for (let i = 0; i < 14; i++) {
+    const pRand = mulberry32((seed + i * 71) >>> 0);
+    const life = (timeSec * (1.2 + pRand() * 1.4) + pRand()) % 1;
+    const ang = pRand() * Math.PI * 2;
+    const dist = life * radius * (0.6 + pRand() * 0.9);
+    const alpha = Math.sin(life * Math.PI) * intensity;
+    ctx.fillStyle = `rgba(233, 213, 255, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.8 + pRand() * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function renderFireEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  // Warm heat bloom
+  const flicker = 0.85 + 0.15 * Math.sin(timeSec * 14.3 + seed);
+  const heatGrad = ctx.createRadialGradient(0, -radius * 0.15, 0, 0, -radius * 0.15, radius * 1.5);
+  heatGrad.addColorStop(0, `rgba(255, 215, 110, ${0.42 * intensity * flicker})`);
+  heatGrad.addColorStop(0.45, `rgba(249, 115, 22, ${0.28 * intensity})`);
+  heatGrad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+  ctx.fillStyle = heatGrad;
+  ctx.beginPath();
+  ctx.arc(0, -radius * 0.15, radius * 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Rising layered flame plumes
+  const plumeCount = 26;
+  for (let i = 0; i < plumeCount; i++) {
+    const r = mulberry32((seed + i * 97) >>> 0);
+    const speed = 0.85 + r() * 0.95;
+    const life = (timeSec * speed + r()) % 1;
+    const spreadX = (r() - 0.5) * radius * 0.82 * (1 - life * 0.45);
+    const sway = Math.sin(timeSec * (5 + r() * 4) + i * 1.3) * radius * 0.14 * life;
+    const px = spreadX + sway;
+    const py = radius * 0.25 - life * radius * (1.25 + r() * 0.55);
+    const blobR = radius * (0.28 + r() * 0.22) * (1 - life * 0.72);
+    const alpha = Math.sin(life * Math.PI) * 0.72 * intensity;
+
+    if (blobR <= 1 || alpha <= 0.02) continue;
+
+    const grad = ctx.createRadialGradient(px, py, 0, px, py, blobR);
+    if (life < 0.28) {
+      grad.addColorStop(0, `rgba(255, 252, 225, ${alpha})`);
+      grad.addColorStop(0.5, `rgba(253, 224, 71, ${alpha * 0.85})`);
+      grad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+    } else if (life < 0.65) {
+      grad.addColorStop(0, `rgba(251, 146, 60, ${alpha})`);
+      grad.addColorStop(0.55, `rgba(234, 88, 12, ${alpha * 0.75})`);
+      grad.addColorStop(1, 'rgba(185, 28, 28, 0)');
+    } else {
+      grad.addColorStop(0, `rgba(239, 68, 68, ${alpha * 0.7})`);
+      grad.addColorStop(1, 'rgba(127, 29, 29, 0)');
+    }
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(px, py, blobR * 0.78, blobR * 1.32, sway * 0.008, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Rising glowing sparks
+  for (let i = 0; i < 24; i++) {
+    const r = mulberry32((seed + 500 + i * 53) >>> 0);
+    const life = (timeSec * (0.7 + r() * 0.9) + r()) % 1;
+    const px = (r() - 0.5) * radius * 1.3 + Math.sin(timeSec * 3.5 + i) * radius * 0.16;
+    const py = radius * 0.2 - life * radius * 1.9;
+    const alpha = Math.sin(life * Math.PI) * 0.95 * intensity;
+    const size = 1.5 + r() * 2.8;
+
+    ctx.fillStyle = `rgba(255, 232, 130, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(px, py, size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function renderWaterEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  // Aquatic cyan-blue glow
+  const poolGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 1.25);
+  poolGrad.addColorStop(0, `rgba(186, 230, 253, ${0.32 * intensity})`);
+  poolGrad.addColorStop(0.5, `rgba(14, 165, 233, ${0.24 * intensity})`);
+  poolGrad.addColorStop(1, 'rgba(3, 105, 161, 0)');
+  ctx.fillStyle = poolGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 1.25, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Swirling fluid wave ribbons
+  ctx.lineCap = 'round';
+  for (let w = 0; w < 4; w++) {
+    const baseAngle = timeSec * (2.1 + w * 0.35) + (w * Math.PI) / 2 + seed;
+    const arcRadius = radius * (0.36 + w * 0.18);
+    ctx.beginPath();
+    for (let step = 0; step <= 24; step++) {
+      const frac = step / 24;
+      const a = baseAngle + frac * Math.PI * 1.15;
+      const wobble = Math.sin(frac * Math.PI * 3 + timeSec * 5 + w) * radius * 0.06;
+      const rNow = arcRadius * (0.65 + 0.55 * frac) + wobble;
+      const x = Math.cos(a) * rNow;
+      const y = Math.sin(a) * rNow * 0.82;
+      if (step === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle =
+      w % 2 === 0
+        ? `rgba(56, 189, 248, ${0.58 * intensity})`
+        : `rgba(224, 242, 254, ${0.52 * intensity})`;
+    ctx.lineWidth = (5.5 - w * 0.8) * (0.7 + 0.3 * intensity);
+    ctx.stroke();
+  }
+
+  // Expanding water ripple rings
+  for (let i = 0; i < 3; i++) {
+    const phase = (timeSec * 0.75 + i / 3) % 1;
+    const rr = radius * (0.15 + phase * 1.15);
+    const alpha = Math.sin(phase * Math.PI) * 0.42 * intensity;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rr, rr * 0.72, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(125, 211, 252, ${alpha})`;
+    ctx.lineWidth = 2.4 * (1 - phase * 0.5);
+    ctx.stroke();
+  }
+
+  // Arcing water droplets & foam spray
+  for (let i = 0; i < 30; i++) {
+    const r = mulberry32((seed + 900 + i * 41) >>> 0);
+    const life = (timeSec * (0.95 + r() * 0.85) + r()) % 1;
+    const angle = r() * Math.PI * 2;
+    const speed = radius * (0.7 + r() * 0.9);
+    const vx = Math.cos(angle) * speed;
+    const vy = Math.sin(angle) * speed - radius * 0.45;
+    const px = vx * life;
+    const py = vy * life + 0.5 * radius * 1.55 * life * life;
+    const alpha = Math.sin(life * Math.PI) * 0.9 * intensity;
+    const dropR = 1.8 + r() * 3.4;
+
+    ctx.fillStyle = r() > 0.45 ? `rgba(186, 230, 253, ${alpha})` : `rgba(255, 255, 255, ${alpha})`;
+    ctx.beginPath();
+    ctx.ellipse(px, py, dropR * 0.85, dropR * 1.35, angle, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function renderIceEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  // Freezing pale-cyan frost mist
+  const pulse = 0.85 + 0.15 * Math.sin(timeSec * 2.8 + seed);
+  const mistGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 1.35);
+  mistGrad.addColorStop(0, `rgba(240, 253, 255, ${0.42 * intensity * pulse})`);
+  mistGrad.addColorStop(0.42, `rgba(103, 232, 249, ${0.26 * intensity})`);
+  mistGrad.addColorStop(0.75, `rgba(56, 189, 248, ${0.12 * intensity})`);
+  mistGrad.addColorStop(1, 'rgba(14, 116, 144, 0)');
+  ctx.fillStyle = mistGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 1.35, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sharp crystalline ice spikes radiating outward
+  const shardCount = 8;
+  for (let i = 0; i < shardCount; i++) {
+    const r = mulberry32((seed + 1400 + i * 67) >>> 0);
+    const angle = (i / shardCount) * Math.PI * 2 + (r() - 0.5) * 0.28 + Math.sin(timeSec * 0.8) * 0.04;
+    const grow = 0.72 + 0.28 * Math.sin(timeSec * 2.4 + i * 1.1);
+    const len = radius * (0.65 + r() * 0.6) * grow;
+    const width = radius * (0.09 + r() * 0.07);
+
+    ctx.save();
+    ctx.rotate(angle);
+
+    const shardGrad = ctx.createLinearGradient(0, 0, len, 0);
+    shardGrad.addColorStop(0, `rgba(255, 255, 255, ${0.85 * intensity})`);
+    shardGrad.addColorStop(0.5, `rgba(165, 243, 252, ${0.65 * intensity})`);
+    shardGrad.addColorStop(1, `rgba(56, 189, 248, ${0.15 * intensity})`);
+
+    ctx.fillStyle = shardGrad;
+    ctx.beginPath();
+    ctx.moveTo(radius * 0.08, 0);
+    ctx.lineTo(len * 0.35, -width);
+    ctx.lineTo(len, 0);
+    ctx.lineTo(len * 0.35, width);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(240, 253, 255, ${0.75 * intensity})`;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Sparkling frost snowflakes & crystal glints
+  for (let i = 0; i < 24; i++) {
+    const r = mulberry32((seed + 2000 + i * 29) >>> 0);
+    const angle = r() * Math.PI * 2 + timeSec * (0.2 + r() * 0.35);
+    const dist = radius * (0.2 + ((r() + timeSec * 0.18) % 1) * 1.05);
+    const px = Math.cos(angle) * dist;
+    const py = Math.sin(angle) * dist;
+    const sparkle = Math.pow(0.5 + 0.5 * Math.sin(timeSec * (5 + r() * 5) + i), 2);
+    const size = (2.5 + r() * 4.5) * sparkle;
+    const alpha = sparkle * 0.95 * intensity;
+
+    if (size < 0.6) continue;
+
+    ctx.strokeStyle = `rgba(224, 247, 255, ${alpha})`;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(px - size, py);
+    ctx.lineTo(px + size, py);
+    ctx.moveTo(px, py - size);
+    ctx.lineTo(px, py + size);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function renderEnergyEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.8 + seed);
+  const auraR = radius * (1.05 + 0.25 * pulse);
+
+  const aura = ctx.createRadialGradient(0, 0, 0, 0, 0, auraR);
+  aura.addColorStop(0, `rgba(255, 246, 190, ${(0.42 + 0.18 * pulse) * intensity})`);
+  aura.addColorStop(0.42, `rgba(56, 224, 212, ${(0.28 + 0.1 * pulse) * intensity})`);
+  aura.addColorStop(1, 'rgba(56, 224, 212, 0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Swirling arcane energy rings
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const rot = timeSec * (1.8 + i * 0.7) * (i % 2 === 0 ? 1 : -1) + i * 2.1;
+    const rNow = radius * (0.38 + i * 0.22);
+    ctx.save();
+    ctx.rotate(rot);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rNow, rNow * 0.58, 0, 0, Math.PI * 1.45);
+    ctx.strokeStyle =
+      i % 2 === 0
+        ? `rgba(253, 224, 71, ${0.72 * intensity})`
+        : `rgba(103, 232, 249, ${0.68 * intensity})`;
+    ctx.lineWidth = 3.2 - i * 0.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Expanding shockwave ripples
+  for (let i = 0; i < 2; i++) {
+    const phase = (timeSec * 0.65 + i * 0.5) % 1;
+    const rr = radius * (0.2 + phase * 1.1);
+    const alpha = Math.sin(phase * Math.PI) * 0.4 * intensity;
+    ctx.beginPath();
+    ctx.arc(0, 0, rr, 0, Math.PI * 2);
+    ctx.strokeStyle =
+      i === 0 ? `rgba(253, 224, 71, ${alpha})` : `rgba(103, 232, 249, ${alpha})`;
+    ctx.lineWidth = 2.4 * (1 - phase * 0.5);
+    ctx.stroke();
+  }
+
+  // Orbiting golden/cyan motes
+  for (let i = 0; i < 20; i++) {
+    const r = mulberry32((seed + 2500 + i * 37) >>> 0);
+    const life = (timeSec * (0.7 + r() * 0.6) + r()) % 1;
+    const ang = r() * Math.PI * 2 + timeSec * 1.8;
+    const dist = radius * (0.2 + life * 0.95);
+    const alpha = Math.sin(life * Math.PI) * 0.9 * intensity;
+    ctx.fillStyle =
+      i % 2 === 0 ? `rgba(255, 226, 110, ${alpha})` : `rgba(125, 242, 248, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.8 + r() * 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function renderSlashEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  // Periodic razor-fast anime blade slash
+  const cycle = (timeSec * 1.15 + (seed % 100) / 100) % 1;
+  const flash = cycle < 0.25 ? Math.sin((cycle / 0.25) * Math.PI) : Math.max(0, 1 - (cycle - 0.25) * 2.1);
+
+  if (flash > 0.02) {
+    // Primary glowing crescent arc
+    const sweep = Math.min(1, cycle * 3.5);
+    const startA = -Math.PI * 0.72;
+    const endA = startA + sweep * Math.PI * 1.15;
+
+    ctx.save();
+    ctx.scale(1.4, 0.52);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.95, startA, endA);
+    ctx.strokeStyle = `rgba(251, 191, 36, ${0.55 * flash * intensity})`;
+    ctx.shadowColor = 'rgba(251, 146, 60, 0.95)';
+    ctx.shadowBlur = 22;
+    ctx.lineWidth = 14 * flash;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.95, startA, endA);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.95 * flash * intensity})`;
+    ctx.shadowBlur = 8;
+    ctx.lineWidth = 4.5 * flash;
+    ctx.stroke();
+    ctx.restore();
+
+    // Central cross-star impact glint
+    const starSize = radius * 0.75 * flash;
+    const starGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, starSize * 0.5);
+    starGrad.addColorStop(0, `rgba(255, 255, 255, ${0.85 * flash * intensity})`);
+    starGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = starGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, starSize * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Directional sparks flying along the cut
+    for (let i = 0; i < 16; i++) {
+      const r = mulberry32((seed + 3100 + i * 59) >>> 0);
+      const dist = radius * (0.2 + cycle * (1.2 + r() * 0.9));
+      const ang = (r() - 0.5) * 1.1;
+      const sx = Math.cos(ang) * dist;
+      const sy = Math.sin(ang) * dist * 0.55;
+      ctx.strokeStyle = `rgba(255, 235, 160, ${flash * 0.85 * intensity})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx - Math.cos(ang) * 18, sy - Math.sin(ang) * 10);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderWindEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  ctx.lineCap = 'round';
+
+  // Sweeping air-stream ribbons
+  for (let i = 0; i < 6; i++) {
+    const r = mulberry32((seed + 3700 + i * 83) >>> 0);
+    const life = (timeSec * (0.9 + r() * 0.65) + r()) % 1;
+    const yBase = (r() - 0.5) * radius * 1.15;
+    const xShift = (life - 0.5) * radius * 2.2;
+    const alpha = Math.sin(life * Math.PI) * 0.55 * intensity;
+
+    ctx.beginPath();
+    for (let s = 0; s <= 18; s++) {
+      const frac = s / 18;
+      const px = xShift + (frac - 0.5) * radius * 1.35;
+      const py = yBase + Math.sin(frac * Math.PI * 2.2 + timeSec * 6 + i) * radius * 0.14;
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+
+    ctx.strokeStyle =
+      i % 2 === 0
+        ? `rgba(226, 232, 240, ${alpha})`
+        : `rgba(167, 243, 208, ${alpha * 0.85})`;
+    ctx.lineWidth = 2.2 + r() * 2.4;
+    ctx.stroke();
+  }
+
+  // Fast wind-streaked debris motes
+  for (let i = 0; i < 18; i++) {
+    const r = mulberry32((seed + 4100 + i * 43) >>> 0);
+    const life = (timeSec * (1.3 + r() * 0.8) + r()) % 1;
+    const px = (life - 0.5) * radius * 2.6;
+    const py = (r() - 0.5) * radius * 1.35 + Math.sin(life * 7 + i) * 14;
+    const alpha = Math.sin(life * Math.PI) * 0.72 * intensity;
+    ctx.strokeStyle = `rgba(241, 245, 249, ${alpha})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px - 22 - r() * 18, py);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function renderSmokeEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number
+) {
+  ctx.save();
+
+  for (let i = 0; i < 16; i++) {
+    const r = mulberry32((seed + 4700 + i * 79) >>> 0);
+    const life = (timeSec * (0.28 + r() * 0.25) + r()) % 1;
+    const driftAngle = -Math.PI * 0.5 + (r() - 0.5) * 1.1;
+    const dist = life * radius * (0.9 + r() * 0.75);
+    const px = Math.cos(driftAngle) * dist + Math.sin(timeSec * 1.4 + i) * radius * 0.14;
+    const py = Math.sin(driftAngle) * dist;
+    const puffR = radius * (0.25 + life * 0.52);
+    const alpha = Math.sin(life * Math.PI) * 0.34 * intensity;
+
+    const grad = ctx.createRadialGradient(px, py, 0, px, py, puffR);
+    grad.addColorStop(0, `rgba(203, 213, 225, ${alpha})`);
+    grad.addColorStop(0.55, `rgba(100, 116, 139, ${alpha * 0.55})`);
+    grad.addColorStop(1, 'rgba(30, 41, 59, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(px, py, puffR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function renderEffectEmitter(
+  ctx: CanvasRenderingContext2D,
+  emitter: EffectEmitter,
+  w: number,
+  h: number,
+  cam: CameraTransform,
+  timeSec: number
+) {
+  if (!emitter.enabled || emitter.intensity <= 0) return;
+
+  const pos = frameToScreenNorm(emitter.x, emitter.y, w, h, cam);
+  const px = pos.x * w;
+  const py = pos.y * h;
+  const baseRadius = Math.min(w, h) * 0.22 * emitter.scale * cam.zoom;
+  const intensity = emitter.intensity / 100;
+  const seed = hashString(emitter.id);
+
+  ctx.save();
+  ctx.translate(px, py);
+  const totalRot = cam.rotation + (emitter.rotation * Math.PI) / 180;
+  if (totalRot !== 0) {
+    ctx.rotate(totalRot);
+  }
+
+  switch (emitter.type) {
+    case 'thunder':
+      renderThunderEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+    case 'fire':
+      renderFireEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+    case 'water':
+      renderWaterEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+    case 'ice':
+      renderIceEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+    case 'energy':
+      renderEnergyEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+    case 'slash':
+      renderSlashEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+    case 'wind':
+      renderWindEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+    case 'smoke':
+      renderSmokeEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      break;
+  }
+
+  ctx.restore();
+}
+
+function drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number, vignette: number) {
+  const vig = vignette / 100;
+  if (vig <= 0.02) return;
+
+  ctx.save();
+  const grad = ctx.createRadialGradient(
+    w * 0.5,
+    h * 0.5,
+    Math.min(w, h) * 0.32,
+    w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.74
+  );
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  grad.addColorStop(1, `rgba(4, 4, 8, ${0.72 * vig})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+export function renderMotionFrame(
+  ctx: CanvasRenderingContext2D,
+  images: HTMLImageElement[],
+  timeSec: number,
+  settings: MotionSettings
+): CameraTransform {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  const duration = Math.max(1, settings.durationSec);
+  const clampedTime = Math.max(0, Math.min(duration, timeSec));
+  const progress = clampedTime / duration;
+
+  ctx.fillStyle = '#070709';
+  ctx.fillRect(0, 0, w, h);
+
+  const primaryCam = computeCameraTransform(w, h, progress, clampedTime, settings);
+
+  if (images.length === 1) {
+    drawImageWithCamera(ctx, images[0], w, h, primaryCam, 1);
+  } else if (images.length > 1) {
+    const segmentDur = duration / images.length;
+    const rawIdx = Math.min(images.length - 1, Math.floor(clampedTime / segmentDur));
+    const localTime = clampedTime - rawIdx * segmentDur;
+    const localProgress = Math.min(1, localTime / segmentDur);
+    const segCam = computeCameraTransform(w, h, localProgress, clampedTime, settings);
+
+    drawImageWithCamera(ctx, images[rawIdx], w, h, segCam, 1);
+
+    const fadeDur = Math.min(0.65, segmentDur * 0.25);
+    if (rawIdx < images.length - 1 && segmentDur - localTime < fadeDur) {
+      const nextAlpha = 1 - (segmentDur - localTime) / fadeDur;
+      const nextCam = computeCameraTransform(w, h, 0, clampedTime, settings);
+      drawImageWithCamera(
+        ctx,
+        images[rawIdx + 1],
+        w,
+        h,
+        nextCam,
+        Math.max(0, Math.min(1, nextAlpha))
+      );
+    }
+  }
+
+  for (const emitter of settings.effects) {
+    renderEffectEmitter(ctx, emitter, w, h, primaryCam, clampedTime);
+  }
+
+  drawVignette(ctx, w, h, settings.vignette);
+  return primaryCam;
+}
+
+export function pickSupportedWebmMimeType(): string {
+  const candidates = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  for (const mime of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return 'video/webm';
+}
+
+export async function exportMotionVideo(
+  images: HTMLImageElement[],
+  settings: MotionSettings,
+  onProgress: (percent: number) => void,
+  signal?: AbortSignal
+): Promise<{ blob: Blob; mimeType: string; thumbnailUrl: string }> {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('This browser does not support MediaRecorder video export.');
+  }
+  if (images.length === 0) {
+    throw new Error('Select at least one image before rendering.');
+  }
+
+  const { width, height } = getCanvasDimensions(settings.aspectRatio);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Unable to create 2D rendering context.');
+  }
+
+  renderMotionFrame(ctx, images, settings.durationSec * 0.35, settings);
+  const thumbnailUrl = canvas.toDataURL('image/jpeg', 0.8);
+
+  renderMotionFrame(ctx, images, 0, settings);
+
+  const mimeType = pickSupportedWebmMimeType();
+  const stream = canvas.captureStream(30);
+  const recorder = new MediaRecorder(stream, {
+    mimeType,
+    videoBitsPerSecond: 8_000_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (event) => {
+    if (event.data && event.data.size > 0) {
+      chunks.push(event.data);
+    }
+  };
+
+  const recordingDone = new Promise<Blob>((resolve, reject) => {
+    recorder.onerror = () => reject(new Error('Video encoder failed during recording.'));
+    recorder.onstop = () => {
+      resolve(new Blob(chunks, { type: mimeType }));
+    };
+  });
+
+  recorder.start(100);
+
+  const durationMs = settings.durationSec * 1000;
+  const startTime = performance.now();
+
+  await new Promise<void>((resolve, reject) => {
+    let rafId = 0;
+
+    const cleanup = () => {
+      cancelAnimationFrame(rafId);
+      stream.getTracks().forEach((track) => track.stop());
+    };
+
+    if (signal) {
+      signal.addEventListener(
+        'abort',
+        () => {
+          cleanup();
+          if (recorder.state !== 'inactive') {
+            recorder.stop();
+          }
+          reject(new Error('Render cancelled.'));
+        },
+        { once: true }
+      );
+    }
+
+    const tick = (now: number) => {
+      const elapsedMs = now - startTime;
+      const elapsedSec = Math.min(settings.durationSec, elapsedMs / 1000);
+      renderMotionFrame(ctx, images, elapsedSec, settings);
+      onProgress(Math.min(99, Math.round((elapsedMs / durationMs) * 100)));
+
+      if (elapsedMs >= durationMs) {
+        onProgress(100);
+        if (recorder.state !== 'inactive') {
+          recorder.stop();
+        }
+        cleanup();
+        resolve();
+        return;
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+  });
+
+  const blob = await recordingDone;
+  return { blob, mimeType, thumbnailUrl };
+}
