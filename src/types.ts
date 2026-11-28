@@ -38,6 +38,7 @@ export interface EffectEmitter {
   scale: number; // 0.4 to 2.0
   intensity: number; // 0 to 100
   rotation: number; // -180 to 180 degrees
+  particleGravity: number; // 0 to 100 pull toward animation focal point
   startPct: number; // 0 to 1 clip timeline start
   endPct: number; // 0 to 1 clip timeline end
   enabled: boolean;

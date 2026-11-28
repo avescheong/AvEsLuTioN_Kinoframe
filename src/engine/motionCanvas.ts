@@ -271,12 +271,33 @@ function drawLightningSegment(
   }
 }
 
+interface FocalPull {
+  x: number;
+  y: number;
+  strength: number; // 0 to 1
+}
+
+function pullTowardFocal(
+  px: number,
+  py: number,
+  lifeWeight: number,
+  pull: FocalPull
+): { x: number; y: number } {
+  if (pull.strength <= 0.001) return { x: px, y: py };
+  const t = Math.min(0.94, lifeWeight * pull.strength);
+  return {
+    x: px + (pull.x - px) * t,
+    y: py + (pull.y - py) * t,
+  };
+}
+
 function renderThunderEmitter(
   ctx: CanvasRenderingContext2D,
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   const bucket = Math.floor(timeSec * 14);
   const rand = mulberry32((bucket * 9973 + seed) >>> 0);
@@ -303,18 +324,22 @@ function renderThunderEmitter(
   for (let i = 0; i < boltCount; i++) {
     const angle = (i / boltCount) * Math.PI * 2 + (rand() - 0.5) * 0.9;
     const len = radius * (0.95 + rand() * 0.85);
-    const x2 = Math.cos(angle) * len;
-    const y2 = Math.sin(angle) * len;
+    const rawX2 = Math.cos(angle) * len;
+    const rawY2 = Math.sin(angle) * len;
+    // Pull lightning strike endpoints progressively toward the focal point
+    const target = pullTowardFocal(rawX2, rawY2, i === 0 ? 1.0 : 0.72, pull);
     const boltSeed = (bucket * 131 + seed + i * 47) >>> 0;
+    const boltDist = Math.hypot(target.x, target.y);
+    const disp = Math.max(radius * 0.3, Math.min(radius * 0.55, boltDist * 0.28));
 
     ctx.strokeStyle = `rgba(168, 85, 247, ${0.65 * intensity})`;
     ctx.shadowColor = 'rgba(192, 132, 252, 0.95)';
     ctx.shadowBlur = 16;
-    drawLightningSegment(ctx, 0, 0, x2, y2, radius * 0.35, mulberry32(boltSeed), 4, 4.2);
+    drawLightningSegment(ctx, 0, 0, target.x, target.y, disp, mulberry32(boltSeed), 4, 4.2);
 
     ctx.strokeStyle = `rgba(252, 250, 255, ${0.95 * intensity})`;
     ctx.shadowBlur = 5;
-    drawLightningSegment(ctx, 0, 0, x2, y2, radius * 0.35, mulberry32(boltSeed), 4, 1.5);
+    drawLightningSegment(ctx, 0, 0, target.x, target.y, disp, mulberry32(boltSeed), 4, 1.5);
   }
 
   for (let i = 0; i < 14; i++) {
@@ -322,10 +347,11 @@ function renderThunderEmitter(
     const life = (timeSec * (1.2 + pRand() * 1.4) + pRand()) % 1;
     const ang = pRand() * Math.PI * 2;
     const dist = life * radius * (0.6 + pRand() * 0.9);
+    const pt = pullTowardFocal(Math.cos(ang) * dist, Math.sin(ang) * dist, life * life * 1.1, pull);
     const alpha = Math.sin(life * Math.PI) * intensity;
     ctx.fillStyle = `rgba(233, 213, 255, ${alpha})`;
     ctx.beginPath();
-    ctx.arc(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.8 + pRand() * 2.2, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, 1.8 + pRand() * 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -337,19 +363,28 @@ function renderFireEmitter(
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
   const flicker = 0.85 + 0.15 * Math.sin(timeSec * 14.3 + seed);
-  const heatGrad = ctx.createRadialGradient(0, -radius * 0.15, 0, 0, -radius * 0.15, radius * 1.5);
+  const heatCenter = pullTowardFocal(0, -radius * 0.15, 0.22, pull);
+  const heatGrad = ctx.createRadialGradient(
+    heatCenter.x,
+    heatCenter.y,
+    0,
+    heatCenter.x,
+    heatCenter.y,
+    radius * 1.5
+  );
   heatGrad.addColorStop(0, `rgba(255, 215, 110, ${0.42 * intensity * flicker})`);
   heatGrad.addColorStop(0.45, `rgba(249, 115, 22, ${0.28 * intensity})`);
   heatGrad.addColorStop(1, 'rgba(220, 38, 38, 0)');
   ctx.fillStyle = heatGrad;
   ctx.beginPath();
-  ctx.arc(0, -radius * 0.15, radius * 1.5, 0, Math.PI * 2);
+  ctx.arc(heatCenter.x, heatCenter.y, radius * 1.5, 0, Math.PI * 2);
   ctx.fill();
 
   const plumeCount = 26;
@@ -359,14 +394,15 @@ function renderFireEmitter(
     const life = (timeSec * speed + r()) % 1;
     const spreadX = (r() - 0.5) * radius * 0.82 * (1 - life * 0.45);
     const sway = Math.sin(timeSec * (5 + r() * 4) + i * 1.3) * radius * 0.14 * life;
-    const px = spreadX + sway;
-    const py = radius * 0.25 - life * radius * (1.25 + r() * 0.55);
+    const rawPx = spreadX + sway;
+    const rawPy = radius * 0.25 - life * radius * (1.25 + r() * 0.55);
+    const pt = pullTowardFocal(rawPx, rawPy, life * life * 0.95, pull);
     const blobR = radius * (0.28 + r() * 0.22) * (1 - life * 0.72);
     const alpha = Math.sin(life * Math.PI) * 0.72 * intensity;
 
     if (blobR <= 1 || alpha <= 0.02) continue;
 
-    const grad = ctx.createRadialGradient(px, py, 0, px, py, blobR);
+    const grad = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, blobR);
     if (life < 0.28) {
       grad.addColorStop(0, `rgba(255, 252, 225, ${alpha})`);
       grad.addColorStop(0.5, `rgba(253, 224, 71, ${alpha * 0.85})`);
@@ -382,21 +418,22 @@ function renderFireEmitter(
 
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.ellipse(px, py, blobR * 0.78, blobR * 1.32, sway * 0.008, 0, Math.PI * 2);
+    ctx.ellipse(pt.x, pt.y, blobR * 0.78, blobR * 1.32, sway * 0.008, 0, Math.PI * 2);
     ctx.fill();
   }
 
   for (let i = 0; i < 24; i++) {
     const r = mulberry32((seed + 500 + i * 53) >>> 0);
     const life = (timeSec * (0.7 + r() * 0.9) + r()) % 1;
-    const px = (r() - 0.5) * radius * 1.3 + Math.sin(timeSec * 3.5 + i) * radius * 0.16;
-    const py = radius * 0.2 - life * radius * 1.9;
+    const rawPx = (r() - 0.5) * radius * 1.3 + Math.sin(timeSec * 3.5 + i) * radius * 0.16;
+    const rawPy = radius * 0.2 - life * radius * 1.9;
+    const pt = pullTowardFocal(rawPx, rawPy, life * life * 1.05, pull);
     const alpha = Math.sin(life * Math.PI) * 0.95 * intensity;
     const size = 1.5 + r() * 2.8;
 
     ctx.fillStyle = `rgba(255, 232, 130, ${alpha})`;
     ctx.beginPath();
-    ctx.arc(px, py, size, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, size, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -408,7 +445,8 @@ function renderWaterEmitter(
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
@@ -432,10 +470,9 @@ function renderWaterEmitter(
       const a = baseAngle + frac * Math.PI * 1.15;
       const wobble = Math.sin(frac * Math.PI * 3 + timeSec * 5 + w) * radius * 0.06;
       const rNow = arcRadius * (0.65 + 0.55 * frac) + wobble;
-      const x = Math.cos(a) * rNow;
-      const y = Math.sin(a) * rNow * 0.82;
-      if (step === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const pt = pullTowardFocal(Math.cos(a) * rNow, Math.sin(a) * rNow * 0.82, frac * 0.7, pull);
+      if (step === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
     }
     ctx.strokeStyle =
       w % 2 === 0
@@ -448,9 +485,10 @@ function renderWaterEmitter(
   for (let i = 0; i < 3; i++) {
     const phase = (timeSec * 0.75 + i / 3) % 1;
     const rr = radius * (0.15 + phase * 1.15);
+    const center = pullTowardFocal(0, 0, phase * 0.45, pull);
     const alpha = Math.sin(phase * Math.PI) * 0.42 * intensity;
     ctx.beginPath();
-    ctx.ellipse(0, 0, rr, rr * 0.72, 0, 0, Math.PI * 2);
+    ctx.ellipse(center.x, center.y, rr, rr * 0.72, 0, 0, Math.PI * 2);
     ctx.strokeStyle = `rgba(125, 211, 252, ${alpha})`;
     ctx.lineWidth = 2.4 * (1 - phase * 0.5);
     ctx.stroke();
@@ -463,14 +501,15 @@ function renderWaterEmitter(
     const speed = radius * (0.7 + r() * 0.9);
     const vx = Math.cos(angle) * speed;
     const vy = Math.sin(angle) * speed - radius * 0.45;
-    const px = vx * life;
-    const py = vy * life + 0.5 * radius * 1.55 * life * life;
+    const rawPx = vx * life;
+    const rawPy = vy * life + 0.5 * radius * 1.55 * life * life;
+    const pt = pullTowardFocal(rawPx, rawPy, life * life * 1.05, pull);
     const alpha = Math.sin(life * Math.PI) * 0.9 * intensity;
     const dropR = 1.8 + r() * 3.4;
 
     ctx.fillStyle = r() > 0.45 ? `rgba(186, 230, 253, ${alpha})` : `rgba(255, 255, 255, ${alpha})`;
     ctx.beginPath();
-    ctx.ellipse(px, py, dropR * 0.85, dropR * 1.35, angle, 0, Math.PI * 2);
+    ctx.ellipse(pt.x, pt.y, dropR * 0.85, dropR * 1.35, angle, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -482,7 +521,8 @@ function renderIceEmitter(
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
@@ -499,10 +539,19 @@ function renderIceEmitter(
   ctx.fill();
 
   const shardCount = 8;
+  const focalDist = Math.hypot(pull.x, pull.y);
+  const focalAngle = Math.atan2(pull.y, pull.x);
+
   for (let i = 0; i < shardCount; i++) {
     const r = mulberry32((seed + 1400 + i * 67) >>> 0);
-    const angle =
+    const baseAngle =
       (i / shardCount) * Math.PI * 2 + (r() - 0.5) * 0.28 + Math.sin(timeSec * 0.8) * 0.04;
+    let angle = baseAngle;
+    if (pull.strength > 0.01 && focalDist > 12) {
+      // Shortest-angle blend toward focal point
+      const diff = Math.atan2(Math.sin(focalAngle - baseAngle), Math.cos(focalAngle - baseAngle));
+      angle = baseAngle + diff * pull.strength * 0.65;
+    }
     const grow = 0.72 + 0.28 * Math.sin(timeSec * 2.4 + i * 1.1);
     const len = radius * (0.65 + r() * 0.6) * grow;
     const width = radius * (0.09 + r() * 0.07);
@@ -532,10 +581,10 @@ function renderIceEmitter(
 
   for (let i = 0; i < 24; i++) {
     const r = mulberry32((seed + 2000 + i * 29) >>> 0);
+    const life = (r() + timeSec * 0.35) % 1;
     const angle = r() * Math.PI * 2 + timeSec * (0.2 + r() * 0.35);
-    const dist = radius * (0.2 + ((r() + timeSec * 0.18) % 1) * 1.05);
-    const px = Math.cos(angle) * dist;
-    const py = Math.sin(angle) * dist;
+    const dist = radius * (0.2 + life * 1.05);
+    const pt = pullTowardFocal(Math.cos(angle) * dist, Math.sin(angle) * dist, life * life * 1.05, pull);
     const sparkle = Math.pow(0.5 + 0.5 * Math.sin(timeSec * (5 + r() * 5) + i), 2);
     const size = (2.5 + r() * 4.5) * sparkle;
     const alpha = sparkle * 0.95 * intensity;
@@ -545,10 +594,10 @@ function renderIceEmitter(
     ctx.strokeStyle = `rgba(224, 247, 255, ${alpha})`;
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(px - size, py);
-    ctx.lineTo(px + size, py);
-    ctx.moveTo(px, py - size);
-    ctx.lineTo(px, py + size);
+    ctx.moveTo(pt.x - size, pt.y);
+    ctx.lineTo(pt.x + size, pt.y);
+    ctx.moveTo(pt.x, pt.y - size);
+    ctx.lineTo(pt.x, pt.y + size);
     ctx.stroke();
   }
 
@@ -560,7 +609,8 @@ function renderEnergyEmitter(
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
@@ -581,7 +631,9 @@ function renderEnergyEmitter(
   for (let i = 0; i < 3; i++) {
     const rot = timeSec * (1.8 + i * 0.7) * (i % 2 === 0 ? 1 : -1) + i * 2.1;
     const rNow = radius * (0.38 + i * 0.22);
+    const center = pullTowardFocal(0, 0, 0.12 * (i + 1), pull);
     ctx.save();
+    ctx.translate(center.x, center.y);
     ctx.rotate(rot);
     ctx.beginPath();
     ctx.ellipse(0, 0, rNow, rNow * 0.58, 0, 0, Math.PI * 1.45);
@@ -597,9 +649,10 @@ function renderEnergyEmitter(
   for (let i = 0; i < 2; i++) {
     const phase = (timeSec * 0.65 + i * 0.5) % 1;
     const rr = radius * (0.2 + phase * 1.1);
+    const center = pullTowardFocal(0, 0, phase * 0.55, pull);
     const alpha = Math.sin(phase * Math.PI) * 0.4 * intensity;
     ctx.beginPath();
-    ctx.arc(0, 0, rr, 0, Math.PI * 2);
+    ctx.arc(center.x, center.y, rr, 0, Math.PI * 2);
     ctx.strokeStyle =
       i === 0 ? `rgba(253, 224, 71, ${alpha})` : `rgba(103, 232, 249, ${alpha})`;
     ctx.lineWidth = 2.4 * (1 - phase * 0.5);
@@ -611,11 +664,12 @@ function renderEnergyEmitter(
     const life = (timeSec * (0.7 + r() * 0.6) + r()) % 1;
     const ang = r() * Math.PI * 2 + timeSec * 1.8;
     const dist = radius * (0.2 + life * 0.95);
+    const pt = pullTowardFocal(Math.cos(ang) * dist, Math.sin(ang) * dist, life * life * 1.1, pull);
     const alpha = Math.sin(life * Math.PI) * 0.9 * intensity;
     ctx.fillStyle =
       i % 2 === 0 ? `rgba(255, 226, 110, ${alpha})` : `rgba(125, 242, 248, ${alpha})`;
     ctx.beginPath();
-    ctx.arc(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.8 + r() * 2.5, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, 1.8 + r() * 2.5, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -627,7 +681,8 @@ function renderSlashEmitter(
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
@@ -674,13 +729,18 @@ function renderSlashEmitter(
       const r = mulberry32((seed + 3100 + i * 59) >>> 0);
       const dist = radius * (0.2 + cycle * (1.2 + r() * 0.9));
       const ang = (r() - 0.5) * 1.1;
-      const sx = Math.cos(ang) * dist;
-      const sy = Math.sin(ang) * dist * 0.55;
+      const head = pullTowardFocal(Math.cos(ang) * dist, Math.sin(ang) * dist * 0.55, cycle * 0.95, pull);
+      const tail = pullTowardFocal(
+        Math.cos(ang) * Math.max(0, dist - 18),
+        Math.sin(ang) * Math.max(0, dist - 18) * 0.55,
+        Math.max(0, cycle - 0.08) * 0.95,
+        pull
+      );
       ctx.strokeStyle = `rgba(255, 235, 160, ${flash * 0.85 * intensity})`;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(sx - Math.cos(ang) * 18, sy - Math.sin(ang) * 10);
+      ctx.moveTo(head.x, head.y);
+      ctx.lineTo(tail.x, tail.y);
       ctx.stroke();
     }
   }
@@ -693,7 +753,8 @@ function renderWindEmitter(
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
@@ -709,10 +770,11 @@ function renderWindEmitter(
     ctx.beginPath();
     for (let s = 0; s <= 18; s++) {
       const frac = s / 18;
-      const px = xShift + (frac - 0.5) * radius * 1.35;
-      const py = yBase + Math.sin(frac * Math.PI * 2.2 + timeSec * 6 + i) * radius * 0.14;
-      if (s === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+      const rawPx = xShift + (frac - 0.5) * radius * 1.35;
+      const rawPy = yBase + Math.sin(frac * Math.PI * 2.2 + timeSec * 6 + i) * radius * 0.14;
+      const pt = pullTowardFocal(rawPx, rawPy, Math.min(1, life * 0.6 + frac * 0.45), pull);
+      if (s === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
     }
 
     ctx.strokeStyle =
@@ -726,14 +788,16 @@ function renderWindEmitter(
   for (let i = 0; i < 18; i++) {
     const r = mulberry32((seed + 4100 + i * 43) >>> 0);
     const life = (timeSec * (1.3 + r() * 0.8) + r()) % 1;
-    const px = (life - 0.5) * radius * 2.6;
-    const py = (r() - 0.5) * radius * 1.35 + Math.sin(life * 7 + i) * 14;
+    const rawPx = (life - 0.5) * radius * 2.6;
+    const rawPy = (r() - 0.5) * radius * 1.35 + Math.sin(life * 7 + i) * 14;
+    const head = pullTowardFocal(rawPx, rawPy, life * life * 1.0, pull);
+    const tail = pullTowardFocal(rawPx - 22 - r() * 18, rawPy, Math.max(0, life - 0.08) ** 2, pull);
     const alpha = Math.sin(life * Math.PI) * 0.72 * intensity;
     ctx.strokeStyle = `rgba(241, 245, 249, ${alpha})`;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(px, py);
-    ctx.lineTo(px - 22 - r() * 18, py);
+    ctx.moveTo(head.x, head.y);
+    ctx.lineTo(tail.x, tail.y);
     ctx.stroke();
   }
 
@@ -745,7 +809,8 @@ function renderSmokeEmitter(
   radius: number,
   timeSec: number,
   intensity: number,
-  seed: number
+  seed: number,
+  pull: FocalPull
 ) {
   ctx.save();
 
@@ -754,18 +819,19 @@ function renderSmokeEmitter(
     const life = (timeSec * (0.28 + r() * 0.25) + r()) % 1;
     const driftAngle = -Math.PI * 0.5 + (r() - 0.5) * 1.1;
     const dist = life * radius * (0.9 + r() * 0.75);
-    const px = Math.cos(driftAngle) * dist + Math.sin(timeSec * 1.4 + i) * radius * 0.14;
-    const py = Math.sin(driftAngle) * dist;
+    const rawPx = Math.cos(driftAngle) * dist + Math.sin(timeSec * 1.4 + i) * radius * 0.14;
+    const rawPy = Math.sin(driftAngle) * dist;
+    const pt = pullTowardFocal(rawPx, rawPy, life * life * 0.95, pull);
     const puffR = radius * (0.25 + life * 0.52);
     const alpha = Math.sin(life * Math.PI) * 0.34 * intensity;
 
-    const grad = ctx.createRadialGradient(px, py, 0, px, py, puffR);
+    const grad = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, puffR);
     grad.addColorStop(0, `rgba(203, 213, 225, ${alpha})`);
     grad.addColorStop(0.55, `rgba(100, 116, 139, ${alpha * 0.55})`);
     grad.addColorStop(1, 'rgba(30, 41, 59, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(px, py, puffR, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, puffR, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -779,7 +845,9 @@ function renderEffectEmitter(
   h: number,
   cam: CameraTransform,
   timeSec: number,
-  progress: number
+  progress: number,
+  focalX: number,
+  focalY: number
 ) {
   const envelope = getEmitterEnvelope(emitter, progress);
   if (envelope <= 0.005) return;
@@ -787,41 +855,54 @@ function renderEffectEmitter(
   const pos = frameToScreenNorm(emitter.x, emitter.y, w, h, cam);
   const px = pos.x * w;
   const py = pos.y * h;
+
+  const focalScreen = frameToScreenNorm(focalX, focalY, w, h, cam);
+  const dx = focalScreen.x * w - px;
+  const dy = focalScreen.y * h - py;
+
   const baseRadius = Math.min(w, h) * 0.22 * emitter.scale * cam.zoom;
   const intensity = (emitter.intensity / 100) * envelope;
   const seed = hashString(emitter.id);
 
+  const totalRot = cam.rotation + (emitter.rotation * Math.PI) / 180;
+  const cosNeg = Math.cos(-totalRot);
+  const sinNeg = Math.sin(-totalRot);
+  const pull: FocalPull = {
+    x: dx * cosNeg - dy * sinNeg,
+    y: dx * sinNeg + dy * cosNeg,
+    strength: Math.max(0, Math.min(1, (emitter.particleGravity ?? 0) / 100)),
+  };
+
   ctx.save();
   ctx.translate(px, py);
-  const totalRot = cam.rotation + (emitter.rotation * Math.PI) / 180;
   if (totalRot !== 0) {
     ctx.rotate(totalRot);
   }
 
   switch (emitter.type) {
     case 'thunder':
-      renderThunderEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderThunderEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
     case 'fire':
-      renderFireEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderFireEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
     case 'water':
-      renderWaterEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderWaterEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
     case 'ice':
-      renderIceEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderIceEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
     case 'energy':
-      renderEnergyEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderEnergyEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
     case 'slash':
-      renderSlashEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderSlashEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
     case 'wind':
-      renderWindEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderWindEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
     case 'smoke':
-      renderSmokeEmitter(ctx, baseRadius, timeSec, intensity, seed);
+      renderSmokeEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
   }
 
@@ -891,7 +972,17 @@ function renderCompositePass(
   drawColorGradeWash(ctx, w, h, settings.colorGrade);
 
   for (const emitter of settings.effects) {
-    renderEffectEmitter(ctx, emitter, w, h, primaryCam, clampedTime, progress);
+    renderEffectEmitter(
+      ctx,
+      emitter,
+      w,
+      h,
+      primaryCam,
+      clampedTime,
+      progress,
+      settings.focalX,
+      settings.focalY
+    );
   }
 
   drawVignette(ctx, w, h, settings.vignette);

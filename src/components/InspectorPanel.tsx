@@ -397,6 +397,7 @@ export function InspectorPanel({
                             x: 0.5,
                             y: 0.5,
                             rotation: 0,
+                            particleGravity: 0,
                             startPct: 0,
                             endPct: 1,
                           })
@@ -502,6 +503,31 @@ export function InspectorPanel({
                         }
                         className="studio-slider w-full"
                       />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-xs mb-1">
+                        <span className="text-[#A1A1AF]">Particle Gravity</span>
+                        <span className="font-mono tabular-nums text-[#F4F4F6]">
+                          {selectedEffect.particleGravity ?? 0}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={selectedEffect.particleGravity ?? 0}
+                        onChange={(e) =>
+                          onUpdateEffect(selectedEffect.id, {
+                            particleGravity: Number(e.target.value),
+                          })
+                        }
+                        aria-label="Particle Gravity"
+                        className="studio-slider w-full"
+                      />
+                      <p className="text-[11px] text-[#7D7D8A] mt-1">
+                        Pulls particles and arcs toward the animation focal point (use Camera Aim to move it).
+                      </p>
                     </div>
                   </div>
                 )}
