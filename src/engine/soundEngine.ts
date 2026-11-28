@@ -214,6 +214,94 @@ export class ProceduralSoundEngine {
         filterNode.Q.value = 1.1;
         break;
       }
+      case 'laser-eyes': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 1150;
+        filterNode.Q.value = 3.2;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'sawtooth';
+        oscNode.frequency.value = 210;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.28;
+        oscNode.connect(oscGain);
+        oscGain.connect(filterNode);
+        oscNode.start();
+        break;
+      }
+      case 'kamehameha': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 540;
+        filterNode.Q.value = 1.6;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'sawtooth';
+        oscNode.frequency.value = 128;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.34;
+        oscNode.connect(oscGain);
+        oscGain.connect(filterNode);
+        oscNode.start();
+        break;
+      }
+      case 'summoning-rune': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 780;
+        filterNode.Q.value = 2.8;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'sine';
+        oscNode.frequency.value = 288;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.24;
+        oscNode.connect(oscGain);
+        oscGain.connect(gainNode);
+        oscNode.start();
+        break;
+      }
+      case 'super-aura': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 380;
+        filterNode.Q.value = 1.1;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'triangle';
+        oscNode.frequency.value = 96;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.26;
+        oscNode.connect(oscGain);
+        oscGain.connect(gainNode);
+        oscNode.start();
+        break;
+      }
+      case 'spirit-bomb': {
+        filterNode.type = 'lowpass';
+        filterNode.frequency.value = 420;
+        filterNode.Q.value = 2.2;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'sine';
+        oscNode.frequency.value = 164;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.32;
+        oscNode.connect(oscGain);
+        oscGain.connect(gainNode);
+        oscNode.start();
+        break;
+      }
+      case 'sakura-storm': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 740;
+        filterNode.Q.value = 2.6;
+        break;
+      }
+      case 'anime-glint': {
+        filterNode.type = 'highpass';
+        filterNode.frequency.value = 2600;
+        filterNode.Q.value = 2.0;
+        break;
+      }
+      case 'impact-frame': {
+        filterNode.type = 'lowpass';
+        filterNode.frequency.value = 260;
+        filterNode.Q.value = 1.5;
+        break;
+      }
     }
 
     noiseSource.connect(filterNode);
@@ -319,6 +407,48 @@ export class ProceduralSoundEngine {
       panner.connect(this.masterGain);
       osc.start(now);
       osc.stop(now + 0.1);
+    } else if (type === 'anime-glint') {
+      // Classic anime high metallic "shing!" eye-glint chime
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1960, now);
+      osc.frequency.exponentialRampToValueAtTime(3520, now + 0.14);
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(0.18 * level, now + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      osc.connect(env);
+      env.connect(panner);
+      panner.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    } else if (type === 'impact-frame') {
+      // Heavy anime punch impact crack + sub thud
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(185, now);
+      osc.frequency.exponentialRampToValueAtTime(38, now + 0.32);
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(0.5 * level, now + 0.01);
+      env.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      osc.connect(env);
+      env.connect(panner);
+      panner.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.4);
+    } else if (type === 'summoning-rune') {
+      // Mystical arcane pentatonic chime
+      const notes = [523.25, 587.33, 659.25, 783.99, 880];
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[Math.floor(Math.random() * notes.length)], now);
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(0.11 * level, now + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      osc.connect(env);
+      env.connect(panner);
+      panner.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.5);
     }
   }
 
@@ -505,6 +635,74 @@ export class ProceduralSoundEngine {
             now,
             0.04
           );
+          break;
+        }
+        case 'laser-eyes': {
+          bedGain = 0.28 * level;
+          if (voice.oscNode) {
+            voice.oscNode.frequency.setTargetAtTime(215 + Math.sin(timeSec * 28) * 18, now, 0.03);
+          }
+          voice.filterNode.frequency.setTargetAtTime(1100 + Math.sin(timeSec * 19) * 320, now, 0.04);
+          break;
+        }
+        case 'kamehameha': {
+          bedGain = 0.34 * level;
+          if (voice.oscNode) {
+            voice.oscNode.frequency.setTargetAtTime(124 + Math.sin(timeSec * 12) * 16, now, 0.04);
+          }
+          voice.filterNode.frequency.setTargetAtTime(520 + Math.sin(timeSec * 8.5) * 260, now, 0.05);
+          break;
+        }
+        case 'summoning-rune': {
+          bedGain = 0.16 * level;
+          if (voice.oscNode) {
+            voice.oscNode.frequency.setTargetAtTime(288 + Math.sin(timeSec * 2.4) * 12, now, 0.08);
+          }
+          const bucket = Math.floor(timeSec * 1.4);
+          if (bucket !== voice.lastPulseBucket && level > 0.15) {
+            voice.lastPulseBucket = bucket;
+            this.triggerImpulse('summoning-rune', pan, level);
+          }
+          break;
+        }
+        case 'super-aura': {
+          bedGain = 0.3 * level;
+          voice.filterNode.frequency.setTargetAtTime(360 + Math.sin(timeSec * 15.2) * 180, now, 0.04);
+          const bucket = Math.floor(timeSec * 2.2);
+          if (bucket !== voice.lastPulseBucket && level > 0.15) {
+            voice.lastPulseBucket = bucket;
+            this.triggerImpulse('thunder', pan, level * 0.55);
+          }
+          break;
+        }
+        case 'spirit-bomb': {
+          bedGain = 0.24 * level;
+          if (voice.oscNode) {
+            voice.oscNode.frequency.setTargetAtTime(160 + Math.sin(timeSec * 3.1) * 14, now, 0.06);
+          }
+          break;
+        }
+        case 'sakura-storm': {
+          bedGain = 0.15 * level;
+          voice.filterNode.frequency.setTargetAtTime(640 + Math.sin(timeSec * 1.9) * 240, now, 0.08);
+          break;
+        }
+        case 'anime-glint': {
+          bedGain = 0.03 * level;
+          const bucket = Math.floor(timeSec * 0.95);
+          if (bucket !== voice.lastPulseBucket && level > 0.15) {
+            voice.lastPulseBucket = bucket;
+            this.triggerImpulse('anime-glint', pan, level);
+          }
+          break;
+        }
+        case 'impact-frame': {
+          bedGain = 0.06 * level;
+          const bucket = Math.floor(timeSec * 1.25);
+          if (bucket !== voice.lastPulseBucket && level > 0.15) {
+            voice.lastPulseBucket = bucket;
+            this.triggerImpulse('impact-frame', pan, level);
+          }
           break;
         }
       }

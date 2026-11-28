@@ -1,10 +1,42 @@
-import type { AspectRatio, ColorGradePreset, EffectEmitter, MotionEase, MotionSettings } from '../types';
+import type {
+  AspectRatio,
+  ColorGradePreset,
+  EffectEmitter,
+  ExportResolution,
+  MotionEase,
+  MotionSettings,
+} from '../types';
 import { getEmitterEnvelope, ProceduralSoundEngine } from './soundEngine';
 
-export function getCanvasDimensions(aspectRatio: AspectRatio): { width: number; height: number } {
+export function getCanvasDimensions(
+  aspectRatio: AspectRatio,
+  resolution: ExportResolution = '720p'
+): { width: number; height: number } {
+  if (resolution === '1080p') {
+    return aspectRatio === '16:9'
+      ? { width: 1920, height: 1080 }
+      : { width: 1080, height: 1920 };
+  }
   return aspectRatio === '16:9'
     ? { width: 1280, height: 720 }
     : { width: 720, height: 1280 };
+}
+
+export function computeBeatSyncPulse(progress: number, settings: MotionSettings): number {
+  if (!settings.beatSyncImpact) return 0;
+  let peak = 0;
+  for (const emitter of settings.effects) {
+    if (!emitter.enabled) continue;
+    // Trigger impact punch on staggered entrances (> 0.015) so cues feel intentional
+    if (emitter.startPct <= 0.015) continue;
+    const dt = progress - emitter.startPct;
+    if (dt >= 0 && dt < 0.085) {
+      const decay = Math.exp(-dt * 42);
+      const weight = (emitter.intensity / 100) * decay;
+      if (weight > peak) peak = weight;
+    }
+  }
+  return Math.min(1, peak);
 }
 
 export function applyMotionEase(rawT: number, ease: MotionEase = 'ease-in-out'): number {
@@ -113,6 +145,16 @@ export function computeCameraTransform(
       rotation = Math.sin(timeSec * 31.1) * 0.008 * pulse * intensity;
       break;
     }
+  }
+
+  // Beat-Sync Impact Punch: brief kinetic zoom-kick + micro-shake when staggered VFX cue in
+  const beatPulse = computeBeatSyncPulse(progress, settings);
+  if (beatPulse > 0.01) {
+    const punchScale = 0.055 * beatPulse;
+    zoom += punchScale;
+    offsetX += Math.sin(timeSec * 89.3) * w * 0.008 * beatPulse;
+    offsetY += Math.cos(timeSec * 97.1) * h * 0.008 * beatPulse;
+    rotation += Math.sin(timeSec * 71.7) * 0.006 * beatPulse;
   }
 
   const maxSafeX = Math.max(0, (w * zoom - w) * 0.48);
@@ -1584,6 +1626,803 @@ function renderRainSparksEmitter(
   ctx.restore();
 }
 
+// Anime & Superpower: Twin Crimson Laser Eyes (Heat Vision)
+function renderLaserEyesEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const flicker = 0.88 + 0.12 * Math.sin(timeSec * 36 + seed);
+  const eyeGap = radius * 0.24;
+  const beamLen = radius * 3.2;
+
+  const eyes = [
+    { x: 0, y: -eyeGap },
+    { x: 0, y: eyeGap },
+  ];
+
+  for (let e = 0; e < eyes.length; e++) {
+    const origin = eyes[e];
+    const rawTargetX = beamLen;
+    const rawTargetY = origin.y * 0.55;
+    const target = pullTowardFocal(rawTargetX, rawTargetY, 0.92, pull);
+
+    const dx = target.x - origin.x;
+    const dy = target.y - origin.y;
+    const dist = Math.max(24, Math.hypot(dx, dy));
+    const ang = Math.atan2(dy, dx);
+
+    // Intense glowing crimson eye socket flare
+    const eyeGlow = ctx.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, radius * 0.42);
+    eyeGlow.addColorStop(0, `rgba(255, 255, 255, ${0.98 * intensity * flicker})`);
+    eyeGlow.addColorStop(0.28, `rgba(254, 100, 100, ${0.85 * intensity})`);
+    eyeGlow.addColorStop(0.65, `rgba(220, 38, 38, ${0.38 * intensity})`);
+    eyeGlow.addColorStop(1, 'rgba(185, 28, 28, 0)');
+    ctx.fillStyle = eyeGlow;
+    ctx.beginPath();
+    ctx.arc(origin.x, origin.y, radius * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sharp horizontal eye-flare glint
+    ctx.fillStyle = `rgba(255, 220, 220, ${0.78 * intensity * flicker})`;
+    ctx.beginPath();
+    ctx.ellipse(origin.x, origin.y, radius * 0.52, Math.max(2, radius * 0.025), 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Heat-vision laser beam
+    ctx.save();
+    ctx.translate(origin.x, origin.y);
+    ctx.rotate(ang);
+
+    const outerW = Math.max(8, radius * 0.15) * (0.9 + 0.14 * Math.sin(timeSec * 29 + e));
+    const beamGrad = ctx.createLinearGradient(0, 0, dist, 0);
+    beamGrad.addColorStop(0, `rgba(239, 68, 68, ${0.95 * intensity})`);
+    beamGrad.addColorStop(0.75, `rgba(220, 38, 38, ${0.78 * intensity})`);
+    beamGrad.addColorStop(1, 'rgba(185, 28, 28, 0)');
+
+    ctx.strokeStyle = beamGrad;
+    ctx.shadowColor = 'rgba(239, 68, 68, 0.95)';
+    ctx.shadowBlur = 22;
+    ctx.lineWidth = outerW;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(dist, 0);
+    ctx.stroke();
+
+    // Blazing crimson-orange inner mantle
+    ctx.strokeStyle = `rgba(252, 165, 165, ${0.9 * intensity * flicker})`;
+    ctx.shadowBlur = 10;
+    ctx.lineWidth = outerW * 0.46;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(dist * 0.96, 0);
+    ctx.stroke();
+
+    // Blinding white-hot laser core
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.98 * intensity * flicker})`;
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = Math.max(2, outerW * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(dist * 0.92, 0);
+    ctx.stroke();
+
+    // Trailing heat sparks crackling along each beam
+    ctx.shadowBlur = 0;
+    for (let i = 0; i < 10; i++) {
+      const r = mulberry32((seed + 10200 + e * 500 + i * 47) >>> 0);
+      const life = (timeSec * (1.8 + r() * 1.4) + r()) % 1;
+      const sx = life * dist * 0.9;
+      const sy = (r() - 0.5) * outerW * (1.6 + life * 1.2);
+      const alpha = Math.sin(life * Math.PI) * 0.9 * intensity;
+      ctx.fillStyle = i % 2 === 0 ? `rgba(255, 240, 210, ${alpha})` : `rgba(248, 113, 113, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 1.4 + r() * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+// Anime & Superpower: Dragon Ball Kamehameha Ki Orb & Plasma Wave
+function renderKamehamehaEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const pulse = 0.86 + 0.14 * Math.sin(timeSec * 22 + seed);
+  const rawEndX = radius * 3.4;
+  const target = pullTowardFocal(rawEndX, 0, 0.9, pull);
+  const beamLen = Math.max(radius * 1.2, Math.hypot(target.x, target.y));
+  const beamAngle = Math.atan2(target.y, target.x);
+
+  ctx.save();
+  ctx.rotate(beamAngle);
+
+  // Wide azure atmospheric ki bloom along the wave
+  const beamThick = radius * 0.44 * pulse;
+  const outerGrad = ctx.createLinearGradient(0, -beamThick * 1.7, 0, beamThick * 1.7);
+  outerGrad.addColorStop(0, 'rgba(14, 165, 233, 0)');
+  outerGrad.addColorStop(0.5, `rgba(56, 189, 248, ${0.62 * intensity})`);
+  outerGrad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+  ctx.fillStyle = outerGrad;
+  ctx.beginPath();
+  ctx.roundRect(0, -beamThick * 1.65, beamLen, beamThick * 3.3, beamThick * 1.65);
+  ctx.fill();
+
+  // Turbulent rippling outer plasma envelope
+  const steps = 26;
+  ctx.beginPath();
+  for (let s = 0; s <= steps; s++) {
+    const frac = s / steps;
+    const x = frac * beamLen;
+    const swell = 0.85 + 0.3 * Math.sin(frac * 18 - timeSec * 24) + frac * 0.25;
+    const y = -beamThick * 0.82 * swell;
+    if (s === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  for (let s = steps; s >= 0; s--) {
+    const frac = s / steps;
+    const x = frac * beamLen;
+    const swell = 0.85 + 0.3 * Math.cos(frac * 18 - timeSec * 24 + 1.2) + frac * 0.25;
+    const y = beamThick * 0.82 * swell;
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  const waveGrad = ctx.createLinearGradient(0, 0, beamLen, 0);
+  waveGrad.addColorStop(0, `rgba(125, 211, 252, ${0.92 * intensity})`);
+  waveGrad.addColorStop(0.8, `rgba(56, 189, 248, ${0.78 * intensity})`);
+  waveGrad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+  ctx.fillStyle = waveGrad;
+  ctx.fill();
+
+  // Blinding white-hot ki core shaft
+  const coreGrad = ctx.createLinearGradient(0, 0, beamLen, 0);
+  coreGrad.addColorStop(0, `rgba(255, 255, 255, ${0.98 * intensity})`);
+  coreGrad.addColorStop(0.82, `rgba(224, 242, 254, ${0.92 * intensity})`);
+  coreGrad.addColorStop(1, 'rgba(186, 230, 253, 0)');
+  ctx.fillStyle = coreGrad;
+  ctx.shadowColor = 'rgba(125, 211, 252, 0.95)';
+  ctx.shadowBlur = 18;
+  ctx.beginPath();
+  ctx.roundRect(0, -beamThick * 0.42, beamLen * 0.98, beamThick * 0.84, beamThick * 0.42);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Racing concentric ki shock-rings firing down the wave
+  for (let rIdx = 0; rIdx < 4; rIdx++) {
+    const phase = (timeSec * 1.9 + rIdx * 0.25) % 1;
+    const rx = radius * 0.35 + phase * beamLen * 0.88;
+    const ringH = beamThick * (1.1 + phase * 0.55);
+    const ringW = beamThick * 0.24;
+    const alpha = Math.sin(phase * Math.PI) * 0.78 * intensity;
+    ctx.strokeStyle = `rgba(186, 230, 253, ${alpha})`;
+    ctx.lineWidth = 3.2 * (1 - phase * 0.4);
+    ctx.beginPath();
+    ctx.ellipse(rx, 0, ringW, ringH, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Cupped origin charge orb
+  const orbR = radius * 0.62 * pulse;
+  const orbGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, orbR * 1.55);
+  orbGrad.addColorStop(0, `rgba(255, 255, 255, ${1.0 * intensity})`);
+  orbGrad.addColorStop(0.32, `rgba(186, 230, 253, ${0.92 * intensity})`);
+  orbGrad.addColorStop(0.65, `rgba(14, 165, 233, ${0.52 * intensity})`);
+  orbGrad.addColorStop(1, 'rgba(3, 105, 161, 0)');
+  ctx.fillStyle = orbGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, orbR * 1.55, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crackling cyan ki lightning arcs snapping around the charge orb
+  const bucket = Math.floor(timeSec * 15);
+  const boltRand = mulberry32((bucket * 8861 + seed) >>> 0);
+  ctx.lineCap = 'round';
+  for (let b = 0; b < 3; b++) {
+    const a1 = (boltRand() - 0.5) * Math.PI * 1.6;
+    const a2 = a1 + (boltRand() - 0.5) * 1.4;
+    const d1 = orbR * 0.4;
+    const d2 = orbR * (1.35 + boltRand() * 0.7);
+    ctx.strokeStyle = `rgba(224, 242, 254, ${0.9 * intensity})`;
+    ctx.shadowColor = 'rgba(56, 189, 248, 0.95)';
+    ctx.shadowBlur = 10;
+    drawLightningSegment(
+      ctx,
+      Math.cos(a1) * d1,
+      Math.sin(a1) * d1,
+      Math.cos(a2) * d2,
+      Math.sin(a2) * d2,
+      orbR * 0.35,
+      mulberry32((bucket * 97 + seed + b * 31) >>> 0),
+      3,
+      2.0
+    );
+  }
+  ctx.shadowBlur = 0;
+
+  // Backward recoil ki sparks blasting past the caster
+  for (let i = 0; i < 20; i++) {
+    const r = mulberry32((seed + 11100 + i * 53) >>> 0);
+    const life = (timeSec * (1.4 + r() * 1.1) + r()) % 1;
+    const spreadY = (r() - 0.5) * radius * 1.6;
+    const headX = -life * radius * 1.5 + (r() - 0.3) * beamLen * 0.45 * life;
+    const headY = spreadY * (0.4 + life * 0.8);
+    const alpha = Math.sin(life * Math.PI) * 0.92 * intensity;
+    ctx.strokeStyle = i % 2 === 0 ? `rgba(224, 242, 254, ${alpha})` : `rgba(56, 189, 248, ${alpha})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(headX, headY);
+    ctx.lineTo(headX + 18, headY * 0.92);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+// Anime & Superpower: Glowing Rotating Arcane Summoning Rune Circle
+function renderSummoningRuneEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const pulse = 0.86 + 0.14 * Math.sin(timeSec * 3.2 + seed);
+  const center = pullTowardFocal(0, 0, 0.28, pull);
+  const outerR = radius * 1.08;
+  const midR = radius * 0.84;
+  const innerR = radius * 0.48;
+
+  ctx.save();
+  ctx.translate(center.x, center.y);
+
+  // Mystical warm gold + arcane violet aura backdrop
+  const halo = ctx.createRadialGradient(0, 0, innerR * 0.2, 0, 0, outerR * 1.38);
+  halo.addColorStop(0, `rgba(255, 250, 215, ${0.42 * intensity * pulse})`);
+  halo.addColorStop(0.55, `rgba(245, 158, 11, ${0.26 * intensity})`);
+  halo.addColorStop(0.82, `rgba(168, 85, 247, ${0.22 * intensity})`);
+  halo.addColorStop(1, 'rgba(124, 58, 237, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, outerR * 1.38, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer rotating ring band + inscribed geometric rune glyphs
+  ctx.save();
+  ctx.rotate(timeSec * 0.45);
+  ctx.strokeStyle = `rgba(253, 224, 71, ${0.88 * intensity})`;
+  ctx.shadowColor = 'rgba(245, 158, 11, 0.95)';
+  ctx.shadowBlur = 12;
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = `rgba(254, 240, 138, ${0.72 * intensity})`;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, 0, midR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 16 geometric arcane runes around the ring band
+  const runeCount = 16;
+  const bandMid = (outerR + midR) * 0.5;
+  const glyphSize = (outerR - midR) * 0.34;
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = `rgba(255, 251, 235, ${0.88 * intensity})`;
+  for (let i = 0; i < runeCount; i++) {
+    const a = (i / runeCount) * Math.PI * 2;
+    ctx.save();
+    ctx.rotate(a);
+    ctx.translate(bandMid, 0);
+    const kind = (i + seed) % 4;
+    ctx.beginPath();
+    if (kind === 0) {
+      // Elder angular stave
+      ctx.moveTo(-glyphSize, -glyphSize * 0.7);
+      ctx.lineTo(glyphSize, 0);
+      ctx.lineTo(-glyphSize, glyphSize * 0.7);
+      ctx.moveTo(0, -glyphSize * 0.8);
+      ctx.lineTo(0, glyphSize * 0.8);
+    } else if (kind === 1) {
+      // Diamond rune
+      ctx.moveTo(0, -glyphSize);
+      ctx.lineTo(glyphSize * 0.75, 0);
+      ctx.lineTo(0, glyphSize);
+      ctx.lineTo(-glyphSize * 0.75, 0);
+      ctx.closePath();
+    } else if (kind === 2) {
+      // Double chevron glyph
+      ctx.moveTo(-glyphSize * 0.8, -glyphSize * 0.8);
+      ctx.lineTo(glyphSize * 0.8, glyphSize * 0.8);
+      ctx.moveTo(glyphSize * 0.8, -glyphSize * 0.8);
+      ctx.lineTo(-glyphSize * 0.8, glyphSize * 0.8);
+      ctx.moveTo(-glyphSize, 0);
+      ctx.lineTo(glyphSize, 0);
+    } else {
+      // Crescent sigil
+      ctx.arc(0, 0, glyphSize * 0.65, -Math.PI * 0.65, Math.PI * 0.65);
+      ctx.moveTo(-glyphSize * 0.5, 0);
+      ctx.lineTo(glyphSize * 0.9, 0);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Counter-rotating sacred hexagram (dual equilateral triangles)
+  ctx.save();
+  ctx.rotate(-timeSec * 0.68);
+  ctx.strokeStyle = `rgba(251, 191, 36, ${0.82 * intensity})`;
+  ctx.shadowColor = 'rgba(245, 158, 11, 0.9)';
+  ctx.shadowBlur = 10;
+  ctx.lineWidth = 2.0;
+  drawRegularPolygon(ctx, 0, 0, midR * 0.96, 3, -Math.PI / 2);
+  ctx.stroke();
+  drawRegularPolygon(ctx, 0, 0, midR * 0.96, 3, Math.PI / 2);
+  ctx.stroke();
+
+  // 6 vertex node circles on the hexagram
+  ctx.strokeStyle = `rgba(216, 180, 254, ${0.85 * intensity})`;
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI / 2 + (i / 6) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * midR * 0.96, Math.sin(a) * midR * 0.96, radius * 0.085, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Inner spinning octagram + luminous core
+  ctx.save();
+  ctx.rotate(timeSec * 1.1);
+  ctx.strokeStyle = `rgba(233, 213, 255, ${0.85 * intensity})`;
+  ctx.shadowColor = 'rgba(192, 132, 252, 0.95)';
+  ctx.shadowBlur = 10;
+  ctx.lineWidth = 1.8;
+  drawRegularPolygon(ctx, 0, 0, innerR, 4, 0);
+  ctx.stroke();
+  drawRegularPolygon(ctx, 0, 0, innerR, 4, Math.PI / 4);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR * 0.56, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+
+  // Rising golden & violet summoning motes
+  for (let i = 0; i < 24; i++) {
+    const r = mulberry32((seed + 12300 + i * 41) >>> 0);
+    const life = (timeSec * (0.55 + r() * 0.55) + r()) % 1;
+    const ang = r() * Math.PI * 2;
+    const dist = radius * (0.25 + r() * 0.95);
+    const rawPx = center.x + Math.cos(ang) * dist;
+    const rawPy = center.y + Math.sin(ang) * dist - life * radius * 0.95;
+    const pt = pullTowardFocal(rawPx, rawPy, life * life * 0.85, pull);
+    const alpha = Math.sin(life * Math.PI) * 0.9 * intensity;
+    ctx.fillStyle = i % 3 === 0 ? `rgba(216, 180, 254, ${alpha})` : `rgba(254, 240, 138, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 1.5 + r() * 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+// Anime & Superpower: Super Saiyan Blazing Golden Ki Aura
+function renderSuperAuraEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const surge = 0.84 + 0.16 * Math.sin(timeSec * 17.5 + seed);
+
+  // Radiant golden ki bloom
+  const glow = ctx.createRadialGradient(0, -radius * 0.1, 0, 0, -radius * 0.1, radius * 1.55);
+  glow.addColorStop(0, `rgba(255, 253, 224, ${0.52 * intensity * surge})`);
+  glow.addColorStop(0.42, `rgba(250, 204, 21, ${0.38 * intensity})`);
+  glow.addColorStop(0.76, `rgba(245, 158, 11, ${0.16 * intensity})`);
+  glow.addColorStop(1, 'rgba(217, 119, 6, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.ellipse(0, -radius * 0.1, radius * 1.25, radius * 1.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sharp anime surging golden flame spikes roaring upward
+  const spikeCount = 24;
+  for (let i = 0; i < spikeCount; i++) {
+    const r = mulberry32((seed + 13100 + i * 71) >>> 0);
+    const speed = 1.4 + r() * 1.1;
+    const life = (timeSec * speed + r()) % 1;
+    const baseAngle = -Math.PI + (i / (spikeCount - 1)) * Math.PI;
+    const spreadX = Math.cos(baseAngle) * radius * (0.72 + r() * 0.32) * (1 - life * 0.25);
+    const baseY = radius * 0.45 - Math.sin(baseAngle) * radius * 0.22 - life * radius * 0.7;
+    const tipHeight = radius * (0.75 + r() * 0.95) * (0.65 + 0.35 * Math.sin(timeSec * 20 + i));
+    const sway = Math.sin(timeSec * 14 + i * 1.9) * radius * 0.1;
+
+    const basePt = pullTowardFocal(spreadX, baseY, life * 0.35, pull);
+    const tipPt = pullTowardFocal(spreadX * 0.8 + sway, baseY - tipHeight, life * 0.9, pull);
+    const halfW = radius * (0.1 + r() * 0.11) * (1 - life * 0.55);
+    const alpha = Math.sin(life * Math.PI) * 0.76 * intensity;
+    if (alpha <= 0.02) continue;
+
+    const grad = ctx.createLinearGradient(basePt.x, basePt.y, tipPt.x, tipPt.y);
+    grad.addColorStop(0, `rgba(255, 255, 240, ${alpha})`);
+    grad.addColorStop(0.45, `rgba(253, 224, 71, ${alpha * 0.9})`);
+    grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(basePt.x - halfW, basePt.y);
+    ctx.lineTo(tipPt.x, tipPt.y);
+    ctx.lineTo(basePt.x + halfW, basePt.y);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Super Saiyan 2 crackling cyan-white bio-electric arcs
+  const bucket = Math.floor(timeSec * 14);
+  const bRand = mulberry32((bucket * 6311 + seed) >>> 0);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 4; i++) {
+    const x1 = (bRand() - 0.5) * radius * 1.3;
+    const y1 = (bRand() - 0.5) * radius * 1.5;
+    const x2 = x1 + (bRand() - 0.5) * radius * 0.95;
+    const y2 = y1 - radius * (0.25 + bRand() * 0.65);
+    const p2 = pullTowardFocal(x2, y2, 0.5, pull);
+    ctx.strokeStyle = `rgba(125, 211, 252, ${0.88 * intensity})`;
+    ctx.shadowColor = 'rgba(56, 189, 248, 0.95)';
+    ctx.shadowBlur = 12;
+    drawLightningSegment(ctx, x1, y1, p2.x, p2.y, radius * 0.28, mulberry32((bucket * 89 + seed + i * 29) >>> 0), 3, 2.2);
+  }
+  ctx.shadowBlur = 0;
+
+  // Rising gravity-defying golden ki motes
+  for (let i = 0; i < 24; i++) {
+    const r = mulberry32((seed + 13900 + i * 37) >>> 0);
+    const life = (timeSec * (0.9 + r() * 0.9) + r()) % 1;
+    const rawX = (r() - 0.5) * radius * 1.85;
+    const rawY = radius * 0.75 - life * radius * 2.2;
+    const pt = pullTowardFocal(rawX, rawY, life * life * 0.9, pull);
+    const alpha = Math.sin(life * Math.PI) * 0.95 * intensity;
+    ctx.fillStyle = `rgba(254, 249, 195, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 1.5 + r() * 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+// Anime & Superpower: Giant Gathering Spirit Sphere
+function renderSpiritBombEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const pulse = 0.92 + 0.08 * Math.sin(timeSec * 4.5 + seed);
+  const center = pullTowardFocal(0, 0, 0.35, pull);
+  const sphereR = radius * 0.85 * pulse;
+
+  // Massive radiant spirit atmosphere
+  const outer = ctx.createRadialGradient(center.x, center.y, sphereR * 0.3, center.x, center.y, sphereR * 1.9);
+  outer.addColorStop(0, `rgba(255, 255, 255, ${0.98 * intensity})`);
+  outer.addColorStop(0.42, `rgba(186, 230, 253, ${0.84 * intensity})`);
+  outer.addColorStop(0.62, `rgba(56, 189, 248, ${0.46 * intensity})`);
+  outer.addColorStop(1, 'rgba(14, 165, 233, 0)');
+  ctx.fillStyle = outer;
+  ctx.beginPath();
+  ctx.arc(center.x, center.y, sphereR * 1.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp luminous turquoise sphere rim
+  ctx.strokeStyle = `rgba(224, 242, 254, ${0.92 * intensity})`;
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.95)';
+  ctx.shadowBlur = 18;
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.arc(center.x, center.y, sphereR, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Swirling celestial energy bands orbiting the sphere surface
+  for (let i = 0; i < 4; i++) {
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.rotate(timeSec * (1.2 + i * 0.45) * (i % 2 === 0 ? 1 : -1) + i * 0.9);
+    ctx.strokeStyle =
+      i % 2 === 0
+        ? `rgba(255, 255, 255, ${0.65 * intensity})`
+        : `rgba(125, 211, 252, ${0.68 * intensity})`;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, sphereR * 0.96, sphereR * (0.28 + i * 0.14), 0, 0, Math.PI * 1.35);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 36 spirit light particles pouring INWARD from across the scene into the orb
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 36; i++) {
+    const r = mulberry32((seed + 14800 + i * 59) >>> 0);
+    const life = (timeSec * (0.65 + r() * 0.75) + r()) % 1;
+    const inv = 1 - life; // starts far out, accelerates inward!
+    const angle = r() * Math.PI * 2 + life * 0.65;
+    const startDist = radius * (1.7 + r() * 1.45);
+    const curDist = sphereR * 0.35 + startDist * inv * inv;
+    const tailDist = sphereR * 0.35 + startDist * Math.min(1, (inv + 0.1) ** 2);
+
+    const hx = center.x + Math.cos(angle) * curDist;
+    const hy = center.y + Math.sin(angle) * curDist;
+    const tx = center.x + Math.cos(angle - 0.05) * tailDist;
+    const ty = center.y + Math.sin(angle - 0.05) * tailDist;
+    const alpha = Math.sin(life * Math.PI) * 0.92 * intensity;
+
+    ctx.strokeStyle = i % 3 === 0 ? `rgba(255, 255, 255, ${alpha})` : `rgba(125, 211, 252, ${alpha})`;
+    ctx.lineWidth = 1.6 + r() * 2.2;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(hx, hy);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// Anime & Superpower: Drifting Sakura Cherry Blossom Petals
+function renderSakuraStormEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+
+  const petalCount = 34;
+  for (let i = 0; i < petalCount; i++) {
+    const r = mulberry32((seed + 15700 + i * 67) >>> 0);
+    const speed = 0.34 + r() * 0.36;
+    const life = (timeSec * speed + r()) % 1;
+
+    const startX = (r() - 0.5) * radius * 2.8 - radius * 0.6;
+    const startY = (r() - 0.5) * radius * 1.6 - radius * 0.85;
+    const rawX = startX + life * radius * (2.2 + r() * 0.8) + Math.sin(timeSec * (2.4 + r() * 2) + i) * radius * 0.16;
+    const rawY = startY + life * radius * (1.8 + r() * 0.7) + Math.cos(timeSec * (2.1 + r() * 1.5) + i) * radius * 0.12;
+    const pt = pullTowardFocal(rawX, rawY, life * life * 0.9, pull);
+
+    const alpha = Math.sin(life * Math.PI) * (0.78 + r() * 0.22) * intensity;
+    if (alpha <= 0.02) continue;
+
+    const size = radius * (0.045 + r() * 0.055);
+    const spin = timeSec * (1.8 + r() * 2.4) * (i % 2 === 0 ? 1 : -1) + i;
+    const tumble = 0.35 + 0.65 * Math.abs(Math.sin(timeSec * (2.2 + r() * 1.8) + i * 1.3));
+
+    ctx.save();
+    ctx.translate(pt.x, pt.y);
+    ctx.rotate(spin);
+    ctx.scale(1, tumble);
+
+    const grad = ctx.createLinearGradient(-size, 0, size, 0);
+    if (i % 3 === 0) {
+      grad.addColorStop(0, `rgba(255, 241, 246, ${alpha})`);
+      grad.addColorStop(1, `rgba(249, 168, 212, ${alpha})`);
+    } else {
+      grad.addColorStop(0, `rgba(252, 231, 243, ${alpha})`);
+      grad.addColorStop(1, `rgba(244, 114, 182, ${alpha * 0.92})`);
+    }
+
+    // Classic notched anime sakura petal silhouette
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(-size, 0);
+    ctx.quadraticCurveTo(-size * 0.2, -size * 0.78, size * 0.88, -size * 0.32);
+    ctx.lineTo(size * 0.56, 0);
+    ctx.lineTo(size * 0.88, size * 0.32);
+    ctx.quadraticCurveTo(-size * 0.2, size * 0.78, -size, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+// Anime & Superpower: Sharp Protagonist Eye Glint / Power Star Flash
+function renderAnimeGlintEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const cycle = (timeSec * 0.95 + (seed % 100) / 100) % 1;
+  const flash = Math.pow(Math.sin(cycle * Math.PI), 0.7) * (0.75 + 0.25 * Math.sin(timeSec * 14));
+  const center = pullTowardFocal(0, 0, 0.25, pull);
+
+  ctx.save();
+  ctx.translate(center.x, center.y);
+
+  // Soft prismatic cyan-white core halo
+  const coreR = radius * (0.48 + 0.16 * flash);
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+  halo.addColorStop(0, `rgba(255, 255, 255, ${0.98 * intensity * flash})`);
+  halo.addColorStop(0.35, `rgba(186, 230, 253, ${0.65 * intensity * flash})`);
+  halo.addColorStop(0.7, `rgba(56, 189, 248, ${0.24 * intensity * flash})`);
+  halo.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const drawNeedle = (len: number, halfW: number, angle: number, color: string) => {
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(-len, 0);
+    ctx.quadraticCurveTo(0, -halfW, len, 0);
+    ctx.quadraticCurveTo(0, halfW, -len, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  };
+
+  const mainLen = radius * (1.75 * flash);
+  const vertLen = radius * (1.15 * flash);
+  const diagLen = radius * (0.68 * flash);
+
+  // Outer cyan chromatic glow spikes
+  drawNeedle(mainLen * 1.08, radius * 0.085, 0, `rgba(56, 189, 248, ${0.58 * intensity * flash})`);
+  drawNeedle(vertLen * 1.08, radius * 0.065, Math.PI / 2, `rgba(56, 189, 248, ${0.52 * intensity * flash})`);
+
+  // Crisp pure white anime 4-point cross-gleam
+  drawNeedle(mainLen, radius * 0.042, 0, `rgba(255, 255, 255, ${0.98 * intensity * flash})`);
+  drawNeedle(vertLen, radius * 0.032, Math.PI / 2, `rgba(255, 255, 255, ${0.95 * intensity * flash})`);
+
+  // Subtle rotating diagonal secondary glint needles
+  const diagRot = Math.PI / 4 + Math.sin(timeSec * 1.8) * 0.08;
+  drawNeedle(diagLen, radius * 0.022, diagRot, `rgba(254, 240, 138, ${0.75 * intensity * flash})`);
+  drawNeedle(diagLen, radius * 0.022, diagRot + Math.PI / 2, `rgba(254, 240, 138, ${0.75 * intensity * flash})`);
+
+  ctx.restore();
+  ctx.restore();
+}
+
+// Anime & Superpower: Comic / Anime Hit Impact Burst
+function renderImpactFrameEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const cycle = (timeSec * 1.25 + (seed % 100) / 100) % 1;
+  const burst = cycle < 0.22 ? Math.sin((cycle / 0.22) * Math.PI * 0.5) : Math.pow(Math.max(0, 1 - (cycle - 0.22) / 0.78), 1.4);
+  if (burst <= 0.01) {
+    ctx.restore();
+    return;
+  }
+
+  const center = pullTowardFocal(0, 0, cycle * 0.4, pull);
+  const bucket = Math.floor(timeSec * 12);
+
+  ctx.save();
+  ctx.translate(center.x, center.y);
+
+  // Searing crimson-gold impact flash core
+  const flashR = radius * (0.95 + cycle * 0.55);
+  const flash = ctx.createRadialGradient(0, 0, 0, 0, 0, flashR);
+  flash.addColorStop(0, `rgba(255, 255, 255, ${0.96 * burst * intensity})`);
+  flash.addColorStop(0.32, `rgba(253, 224, 71, ${0.68 * burst * intensity})`);
+  flash.addColorStop(0.65, `rgba(244, 63, 94, ${0.38 * burst * intensity})`);
+  flash.addColorStop(1, 'rgba(225, 29, 72, 0)');
+  ctx.fillStyle = flash;
+  ctx.beginPath();
+  ctx.arc(0, 0, flashR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sharp jagged anime starburst spikes
+  const spikes = 22;
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const r = mulberry32((seed + 16500 + i * 37 + (bucket % 3) * 17) >>> 0);
+    const a = (i / (spikes * 2)) * Math.PI * 2;
+    const isPeak = i % 2 === 0;
+    const dist = isPeak
+      ? radius * (1.25 + r() * 1.25) * (0.45 + 0.75 * burst)
+      : radius * (0.28 + r() * 0.22);
+    const x = Math.cos(a) * dist;
+    const y = Math.sin(a) * dist;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = `rgba(255, 251, 235, ${0.72 * burst * intensity})`;
+  ctx.strokeStyle = `rgba(251, 113, 133, ${0.9 * burst * intensity})`;
+  ctx.lineWidth = 2.2;
+  ctx.fill();
+  ctx.stroke();
+
+  // Expanding razor-crisp impact ring
+  const ringR = radius * (0.35 + cycle * 1.75);
+  ctx.strokeStyle = `rgba(255, 255, 255, ${0.85 * burst * intensity})`;
+  ctx.lineWidth = Math.max(1.5, 6 * burst);
+  ctx.beginPath();
+  ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.restore();
+
+  // Flying kinetic impact debris shards
+  for (let i = 0; i < 16; i++) {
+    const r = mulberry32((seed + 17200 + i * 43) >>> 0);
+    const ang = (i / 16) * Math.PI * 2 + (r() - 0.5) * 0.25;
+    const dist = radius * (0.3 + cycle * (1.55 + r() * 1.1));
+    const pt = pullTowardFocal(center.x + Math.cos(ang) * dist, center.y + Math.sin(ang) * dist, cycle * 0.85, pull);
+    const shardL = radius * (0.08 + r() * 0.12) * burst;
+    ctx.save();
+    ctx.translate(pt.x, pt.y);
+    ctx.rotate(ang);
+    ctx.fillStyle = i % 2 === 0 ? `rgba(255, 255, 255, ${0.92 * burst * intensity})` : `rgba(253, 224, 71, ${0.88 * burst * intensity})`;
+    ctx.beginPath();
+    ctx.moveTo(shardL, 0);
+    ctx.lineTo(-shardL, -shardL * 0.28);
+    ctx.lineTo(-shardL * 0.6, 0);
+    ctx.lineTo(-shardL, shardL * 0.28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 function renderEffectEmitter(
   ctx: CanvasRenderingContext2D,
   emitter: EffectEmitter,
@@ -1620,6 +2459,10 @@ function renderEffectEmitter(
   };
 
   ctx.save();
+  const hue = Math.round(emitter.hueShift ?? 0);
+  if (hue !== 0) {
+    ctx.filter = `hue-rotate(${hue}deg)`;
+  }
   ctx.translate(px, py);
   if (totalRot !== 0) {
     ctx.rotate(totalRot);
@@ -1680,6 +2523,30 @@ function renderEffectEmitter(
     case 'rain-sparks':
       renderRainSparksEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
+    case 'laser-eyes':
+      renderLaserEyesEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'kamehameha':
+      renderKamehamehaEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'summoning-rune':
+      renderSummoningRuneEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'super-aura':
+      renderSuperAuraEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'spirit-bomb':
+      renderSpiritBombEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'sakura-storm':
+      renderSakuraStormEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'anime-glint':
+      renderAnimeGlintEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'impact-frame':
+      renderImpactFrameEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
   }
 
   ctx.restore();
@@ -1688,17 +2555,34 @@ function renderEffectEmitter(
 const BRAND_LOGO_URL = '/assets/aistudio/aveslution-logo-cobalt_dd8bafcc.svg';
 let cachedBrandLogo: HTMLImageElement | null = null;
 let brandLogoLoaded = false;
+let brandLogoPromise: Promise<HTMLImageElement | null> | null = null;
 
-function getBrandLogoImage(): HTMLImageElement | null {
-  if (typeof Image === 'undefined') return null;
-  if (!cachedBrandLogo) {
+function ensureBrandLogoLoaded(): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined') return Promise.resolve(null);
+  if (brandLogoLoaded && cachedBrandLogo) return Promise.resolve(cachedBrandLogo);
+  if (brandLogoPromise) return brandLogoPromise;
+
+  brandLogoPromise = new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       brandLogoLoaded = true;
+      cachedBrandLogo = img;
+      resolve(img);
+    };
+    img.onerror = () => {
+      resolve(null);
     };
     img.src = BRAND_LOGO_URL;
     cachedBrandLogo = img;
+  });
+  return brandLogoPromise;
+}
+
+function getBrandLogoImage(): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  if (!cachedBrandLogo) {
+    void ensureBrandLogoLoaded();
   }
   return brandLogoLoaded ? cachedBrandLogo : null;
 }
@@ -1786,10 +2670,11 @@ function renderCompositePass(
   duration: number,
   primaryCam: CameraTransform,
   settings: MotionSettings
-) {
+): CameraTransform {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
   const gradeFilter = getColorGradeFilter(settings.colorGrade);
+  let activeCam = primaryCam;
 
   if (images.length === 1) {
     drawImageWithCamera(ctx, images[0], w, h, primaryCam, 1, gradeFilter);
@@ -1799,6 +2684,7 @@ function renderCompositePass(
     const localTime = clampedTime - rawIdx * segmentDur;
     const localProgress = Math.min(1, localTime / segmentDur);
     const segCam = computeCameraTransform(w, h, localProgress, clampedTime, settings);
+    activeCam = segCam;
 
     drawImageWithCamera(ctx, images[rawIdx], w, h, segCam, 1, gradeFilter);
 
@@ -1826,7 +2712,7 @@ function renderCompositePass(
       emitter,
       w,
       h,
-      primaryCam,
+      activeCam,
       clampedTime,
       progress,
       settings.focalX,
@@ -1834,11 +2720,29 @@ function renderCompositePass(
     );
   }
 
+  // Beat-Sync transient radial flash on staggered impact entrances
+  const beatPulse = computeBeatSyncPulse(progress, settings);
+  if (beatPulse > 0.08) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const fx = settings.focalX * w;
+    const fy = settings.focalY * h;
+    const flashGrad = ctx.createRadialGradient(fx, fy, 0, fx, fy, Math.max(w, h) * 0.85);
+    flashGrad.addColorStop(0, `rgba(255, 252, 240, ${0.26 * beatPulse})`);
+    flashGrad.addColorStop(0.45, `rgba(250, 210, 120, ${0.12 * beatPulse})`);
+    flashGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = flashGrad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
   drawVignette(ctx, w, h, settings.vignette);
 
   if (settings.brandWatermark) {
     drawBrandWatermark(ctx, w, h);
   }
+
+  return activeCam;
 }
 
 export function renderMotionFrame(
@@ -1861,8 +2765,7 @@ export function renderMotionFrame(
   if (images.length === 0) return primaryCam;
 
   if (compareSplitX === null) {
-    renderCompositePass(ctx, images, clampedTime, progress, duration, primaryCam, settings);
-    return primaryCam;
+    return renderCompositePass(ctx, images, clampedTime, progress, duration, primaryCam, settings);
   }
 
   // Before / After split-screen render: Left = raw static original, Right = animated VFX composite
@@ -1882,10 +2785,41 @@ export function renderMotionFrame(
   ctx.beginPath();
   ctx.rect(splitPx, 0, w - splitPx, h);
   ctx.clip();
-  renderCompositePass(ctx, images, clampedTime, progress, duration, primaryCam, settings);
+  const activeCam = renderCompositePass(
+    ctx,
+    images,
+    clampedTime,
+    progress,
+    duration,
+    primaryCam,
+    settings
+  );
   ctx.restore();
 
-  return primaryCam;
+  return activeCam;
+}
+
+export async function captureStillSnapshot(
+  images: HTMLImageElement[],
+  timeSec: number,
+  settings: MotionSettings
+): Promise<string> {
+  if (settings.brandWatermark) {
+    await ensureBrandLogoLoaded();
+  }
+  const { width, height } = getCanvasDimensions(
+    settings.aspectRatio,
+    settings.exportResolution ?? '1080p'
+  );
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Unable to create snapshot canvas.');
+  }
+  renderMotionFrame(ctx, images, timeSec, settings, null);
+  return canvas.toDataURL('image/png');
 }
 
 export function pickSupportedWebmMimeType(withAudio: boolean): { mimeType: string; supportsAudio: boolean } {
@@ -1924,7 +2858,13 @@ export async function exportMotionVideo(
     throw new Error('Select at least one image before rendering.');
   }
 
-  const { width, height } = getCanvasDimensions(settings.aspectRatio);
+  if (settings.brandWatermark) {
+    await ensureBrandLogoLoaded();
+  }
+
+  const resolution = settings.exportResolution ?? '720p';
+  const fps = settings.exportFps ?? 30;
+  const { width, height } = getCanvasDimensions(settings.aspectRatio, resolution);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -1934,7 +2874,7 @@ export async function exportMotionVideo(
   }
 
   renderMotionFrame(ctx, images, settings.durationSec * 0.35, settings);
-  const thumbnailUrl = canvas.toDataURL('image/jpeg', 0.8);
+  const thumbnailUrl = canvas.toDataURL('image/jpeg', 0.84);
 
   renderMotionFrame(ctx, images, 0, settings);
 
@@ -1945,7 +2885,7 @@ export async function exportMotionVideo(
     typeof AudioContext !== 'undefined';
 
   const { mimeType, supportsAudio } = pickSupportedWebmMimeType(wantsAudio);
-  const videoStream = canvas.captureStream(30);
+  const videoStream = canvas.captureStream(fps);
 
   let audioCtx: AudioContext | null = null;
   let soundEngine: ProceduralSoundEngine | null = null;
@@ -1974,9 +2914,10 @@ export async function exportMotionVideo(
     }
   }
 
+  const videoBitrate = resolution === '1080p' ? (fps === 60 ? 16_000_000 : 12_000_000) : fps === 60 ? 10_000_000 : 8_000_000;
   const recorder = new MediaRecorder(combinedStream, {
     mimeType,
-    videoBitsPerSecond: 8_000_000,
+    videoBitsPerSecond: videoBitrate,
     ...(hasAudio ? { audioBitsPerSecond: 128_000 } : {}),
   });
 

@@ -1,20 +1,28 @@
 import {
   Aperture,
+  Atom,
+  ChevronsUp,
   CircleDot,
   Cloud,
   Droplets,
+  Eye,
   Flame,
+  Flower2,
   Gauge,
+  Globe,
+  Hexagon,
   Orbit,
   Radio,
   Snowflake,
   Sparkle,
   Sparkles,
+  Star,
   Sun,
   SunMedium,
   Swords,
   Tv,
   Wand2,
+  Waves,
   Wind,
   Zap,
 } from 'lucide-react';
@@ -58,5 +66,21 @@ export function EffectIcon({ type, className = 'w-3.5 h-3.5 shrink-0' }: { type:
       return <Gauge className={`${className} text-zinc-200`} aria-hidden="true" />;
     case 'rain-sparks':
       return <Sparkle className={`${className} text-red-300`} aria-hidden="true" />;
+    case 'laser-eyes':
+      return <Eye className={`${className} text-red-400`} aria-hidden="true" />;
+    case 'kamehameha':
+      return <Waves className={`${className} text-cyan-300`} aria-hidden="true" />;
+    case 'summoning-rune':
+      return <Hexagon className={`${className} text-amber-300`} aria-hidden="true" />;
+    case 'super-aura':
+      return <ChevronsUp className={`${className} text-yellow-300`} aria-hidden="true" />;
+    case 'spirit-bomb':
+      return <Globe className={`${className} text-sky-300`} aria-hidden="true" />;
+    case 'sakura-storm':
+      return <Flower2 className={`${className} text-pink-300`} aria-hidden="true" />;
+    case 'anime-glint':
+      return <Star className={`${className} text-cyan-100`} aria-hidden="true" />;
+    case 'impact-frame':
+      return <Atom className={`${className} text-rose-300`} aria-hidden="true" />;
   }
 }

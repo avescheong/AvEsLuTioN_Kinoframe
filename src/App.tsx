@@ -12,9 +12,17 @@ import {
   loadCustomPresets,
   saveCustomPresets,
 } from './data/presets';
-import { exportMotionVideo, getCanvasDimensions } from './engine/motionCanvas';
+import {
+  captureStillSnapshot,
+  exportMotionVideo,
+  getCanvasDimensions,
+} from './engine/motionCanvas';
+import { buildAutoStageChoreography } from './engine/sceneAnalyzer';
+import type { SceneAnalysis } from './engine/sceneAnalyzer';
 import type {
   AiVideoSettings,
+  AutoStageStyle,
+  BrowserInspectorTab,
   EffectEmitter,
   EffectType,
   MotionPreset,
@@ -43,6 +51,7 @@ const INITIAL_EFFECTS: EffectEmitter[] = [
     scale: 1.15,
     intensity: 88,
     rotation: 0,
+    hueShift: 0,
     particleGravity: 0,
     startPct: 0,
     endPct: 1,
@@ -57,6 +66,7 @@ const INITIAL_EFFECTS: EffectEmitter[] = [
     scale: 0.95,
     intensity: 85,
     rotation: 0,
+    hueShift: 0,
     particleGravity: 40,
     startPct: 0.12,
     endPct: 0.96,
@@ -71,6 +81,7 @@ const INITIAL_EFFECTS: EffectEmitter[] = [
     scale: 0.85,
     intensity: 78,
     rotation: 0,
+    hueShift: 0,
     particleGravity: 35,
     startPct: 0.28,
     endPct: 1,
@@ -92,6 +103,9 @@ const INITIAL_MOTION_SETTINGS: MotionSettings = {
   audioEnabled: true,
   audioVolume: 75,
   brandWatermark: false,
+  beatSyncImpact: true,
+  exportResolution: '720p',
+  exportFps: 30,
 };
 
 const INITIAL_AI_SETTINGS: AiVideoSettings = {
@@ -140,6 +154,7 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('stage');
   const [studioMode, setStudioMode] = useState<StudioMode>('browser');
+  const [browserTab, setBrowserTab] = useState<BrowserInspectorTab>('effects');
   const [images, setImages] = useState<SourceImage[]>([INITIAL_USER_ARTWORK]);
   const [loadedElements, setLoadedElements] = useState<HTMLImageElement[]>([]);
 
@@ -177,7 +192,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
       toastTimerRef.current = null;
-    }, 2600);
+    }, 2800);
   }, []);
 
   const updateMotionWithHistory = useCallback(
@@ -311,19 +326,29 @@ export default function App() {
     setActiveNav(nav);
     if (nav === 'motion') {
       setStudioMode('browser');
+      setBrowserTab('camera');
       setActiveClipId(null);
     } else if (nav === 'ai') {
       setStudioMode('ai');
     } else if (nav === 'stage') {
+      setStudioMode('browser');
+      setBrowserTab('effects');
       setActiveClipId(null);
     }
   };
 
   const handleChangeMode = (mode: StudioMode) => {
     setStudioMode(mode);
-    setActiveNav(mode === 'ai' ? 'ai' : 'motion');
+    setActiveNav(mode === 'ai' ? 'ai' : browserTab === 'camera' ? 'motion' : 'stage');
     if (mode === 'browser') {
       setActiveClipId(null);
+    }
+  };
+
+  const handleChangeBrowserTab = (tab: BrowserInspectorTab) => {
+    setBrowserTab(tab);
+    if (studioMode === 'browser' && activeNav !== 'exports') {
+      setActiveNav(tab === 'camera' ? 'motion' : 'stage');
     }
   };
 
@@ -343,6 +368,7 @@ export default function App() {
         scale: meta.defaultScale ?? 1.0,
         intensity: meta.defaultIntensity ?? 85,
         rotation: meta.defaultRotation ?? 0,
+        hueShift: 0,
         particleGravity: meta.defaultGravity ?? 0,
         startPct: 0,
         endPct: 1,
@@ -378,6 +404,38 @@ export default function App() {
     );
   };
 
+  const handleRotateEffect = (id: string, rotation: number) => {
+    updateMotionWithHistory(
+      (prev) => ({
+        ...prev,
+        effects: prev.effects.map((item) => (item.id === id ? { ...item, rotation } : item)),
+      }),
+      450
+    );
+  };
+
+  const handleToggleEffectEnabled = (id: string) => {
+    updateMotionWithHistory((prev) => ({
+      ...prev,
+      effects: prev.effects.map((item) =>
+        item.id === id ? { ...item, enabled: !item.enabled } : item
+      ),
+    }));
+  };
+
+  const handleReorderEffect = (id: string, direction: 'up' | 'down') => {
+    updateMotionWithHistory((prev) => {
+      const idx = prev.effects.findIndex((e) => e.id === id);
+      if (idx === -1) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.effects.length) return prev;
+      const next = [...prev.effects];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      return { ...prev, effects: next };
+    });
+  };
+
   const handleUpdateEffectTiming = (id: string, startPct: number, endPct: number) => {
     updateMotionWithHistory(
       (prev) => ({
@@ -388,6 +446,74 @@ export default function App() {
       }),
       450
     );
+  };
+
+  const handleAutoStaggerEffects = () => {
+    updateMotionWithHistory((prev) => {
+      const count = prev.effects.length;
+      if (count <= 1) return prev;
+      const maxStart = Math.min(0.45, (count - 1) * 0.14);
+      const step = maxStart / (count - 1);
+      return {
+        ...prev,
+        beatSyncImpact: true,
+        effects: prev.effects.map((item, idx) => ({
+          ...item,
+          startPct: Number((idx * step).toFixed(2)),
+          endPct: 1,
+        })),
+      };
+    });
+    showToast('Staggered layers into a Beat-Sync build-up');
+  };
+
+  const handleSyncAllEffects = () => {
+    updateMotionWithHistory((prev) => ({
+      ...prev,
+      effects: prev.effects.map((item) => ({
+        ...item,
+        startPct: 0,
+        endPct: 1,
+      })),
+    }));
+    showToast('Synced all effects to full duration');
+  };
+
+  const handleAutoStage = (style: AutoStageStyle): SceneAnalysis | null => {
+    const primaryEl = loadedElements[0];
+    if (!primaryEl) return null;
+    const { analysis, patch, summary } = buildAutoStageChoreography(
+      primaryEl,
+      motionSettings.aspectRatio,
+      style
+    );
+    updateMotionWithHistory((prev) => ({
+      ...prev,
+      ...patch,
+    }));
+    const firstId = patch.effects?.[0]?.id ?? null;
+    setSelectedEffectId(firstId);
+    setShowPins(true);
+    setActiveClipId(null);
+    showToast(summary);
+    return analysis;
+  };
+
+  const handleCaptureSnapshot = async (timeSec: number) => {
+    if (loadedElements.length === 0) return;
+    try {
+      const dataUrl = await captureStillSnapshot(loadedElements, timeSec, motionSettings);
+      const baseTitle = selectedImages[0]?.name.replace(/\.[^.]+$/, '') || 'kinoframe';
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `${baseTitle}_frame_${timeSec.toFixed(1)}s.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      showToast('Saved high-res PNG frame snapshot');
+    } catch {
+      showToast('Unable to capture frame snapshot');
+    }
   };
 
   const handleDuplicateEffect = (id: string) => {
@@ -443,6 +569,9 @@ export default function App() {
       audioEnabled: preset.settings.audioEnabled ?? prev.audioEnabled,
       audioVolume: preset.settings.audioVolume ?? prev.audioVolume,
       brandWatermark: preset.settings.brandWatermark ?? prev.brandWatermark,
+      beatSyncImpact: preset.settings.beatSyncImpact ?? prev.beatSyncImpact,
+      exportResolution: preset.settings.exportResolution ?? prev.exportResolution,
+      exportFps: preset.settings.exportFps ?? prev.exportFps,
       effects: clonedEffects,
     }));
     setSelectedEffectId(clonedEffects[0]?.id ?? null);
@@ -497,6 +626,7 @@ export default function App() {
     });
     setActiveClipId(null);
     setMotionSettings((prev) => ({ ...prev, focalX: 0.5, focalY: 0.5 }));
+    showToast(`Loaded ${created.length} ${created.length === 1 ? 'image' : 'images'} — try Auto-Stage`);
   };
 
   const handleToggleSelectImage = (id: string) => {
@@ -512,9 +642,23 @@ export default function App() {
       }
 
       if (currentSelectedCount >= 6) {
+        showToast('Maximum 6 frames per sequence');
         return prev;
       }
       return prev.map((img) => (img.id === id ? { ...img, selected: true } : img));
+    });
+  };
+
+  const handleReorderImage = (id: string, direction: 'left' | 'right') => {
+    setImages((prev) => {
+      const idx = prev.findIndex((img) => img.id === id);
+      if (idx === -1) return prev;
+      const targetIdx = direction === 'left' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
     });
   };
 
@@ -553,7 +697,10 @@ export default function App() {
       );
 
       const videoUrl = URL.createObjectURL(blob);
-      const { width, height } = getCanvasDimensions(motionSettings.aspectRatio);
+      const { width, height } = getCanvasDimensions(
+        motionSettings.aspectRatio,
+        motionSettings.exportResolution ?? '720p'
+      );
       const baseTitle = selectedImages[0]?.name.replace(/\.[^.]+$/, '') || 'Animation';
       const newClip: RenderedClip = {
         id: `local-${Date.now()}`,
@@ -571,7 +718,11 @@ export default function App() {
 
       setClips((prev) => [newClip, ...prev]);
       setActiveClipId(newClip.id);
-      showToast(hasAudio ? 'Rendered WebM video with stereo audio' : 'Rendered WebM video');
+      showToast(
+        hasAudio
+          ? `Rendered ${motionSettings.exportResolution ?? '720p'} WebM with stereo audio`
+          : `Rendered ${motionSettings.exportResolution ?? '720p'} WebM video`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Local video render failed.';
       if (msg !== 'Render cancelled.') {
@@ -805,11 +956,11 @@ export default function App() {
       ) : (
         <main className="flex-1 flex flex-col lg:flex-row min-h-0">
           {/* Left/Center Main Cinema Stage + Multi-Track Timeline + Filmstrip */}
-          <div className="flex-1 min-w-0 flex flex-col p-6">
+          <div className="flex-1 min-w-0 flex flex-col p-4 sm:p-5 lg:h-[calc(100vh-3.5rem)] lg:overflow-y-auto">
             {localError && (
               <div
                 role="alert"
-                className="mb-4 px-4 py-2.5 rounded-lg bg-red-950/40 border border-red-500/35 text-xs text-red-200 flex items-center justify-between gap-4"
+                className="mb-3 px-4 py-2.5 rounded-lg bg-red-950/40 border border-red-500/35 text-xs text-red-200 flex items-center justify-between gap-4 shrink-0"
               >
                 <span>{localError}</span>
                 <button
@@ -838,7 +989,13 @@ export default function App() {
               selectedEffectId={selectedEffectId}
               onSelectEffect={setSelectedEffectId}
               onMoveEffect={handleMoveEffect}
+              onRotateEffect={handleRotateEffect}
+              onToggleEffectEnabled={handleToggleEffectEnabled}
               onUpdateEffectTiming={handleUpdateEffectTiming}
+              onAutoStaggerEffects={handleAutoStaggerEffects}
+              onSyncAllEffects={handleSyncAllEffects}
+              onAutoStage={handleAutoStage}
+              onCaptureSnapshot={handleCaptureSnapshot}
               onToggleAudio={() =>
                 updateMotionWithHistory((prev) => ({
                   ...prev,
@@ -863,6 +1020,7 @@ export default function App() {
               images={images}
               onUploadFiles={handleUploadFiles}
               onToggleSelect={handleToggleSelectImage}
+              onReorderImage={handleReorderImage}
               onRemoveImage={handleRemoveImage}
             />
           </div>
@@ -871,6 +1029,8 @@ export default function App() {
           <InspectorPanel
             studioMode={studioMode}
             onChangeMode={handleChangeMode}
+            browserTab={browserTab}
+            onChangeBrowserTab={handleChangeBrowserTab}
             motionSettings={motionSettings}
             onChangeMotion={(patch) =>
               updateMotionWithHistory((prev) => ({ ...prev, ...patch }), 450)
@@ -879,6 +1039,7 @@ export default function App() {
             onSelectEffect={setSelectedEffectId}
             onAddEffect={handleAddEffect}
             onUpdateEffect={handleUpdateEffect}
+            onReorderEffect={handleReorderEffect}
             onDuplicateEffect={handleDuplicateEffect}
             onDeleteEffect={handleDeleteEffect}
             onClearEffects={handleClearEffects}

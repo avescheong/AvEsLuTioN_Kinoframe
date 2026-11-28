@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   EyeOff,
@@ -17,16 +21,20 @@ import {
   Volume2,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import { EFFECT_CATALOG, EFFECT_CATEGORIES } from '../data/effectsCatalog';
 import type {
   AiVideoSettings,
   AspectRatio,
+  BrowserInspectorTab,
   CameraPreset,
   ColorGradePreset,
   EffectCategory,
   EffectEmitter,
   EffectType,
+  ExportFps,
+  ExportResolution,
   MotionEase,
   MotionPreset,
   MotionSettings,
@@ -35,17 +43,18 @@ import type {
 } from '../types';
 import { EffectIcon } from './EffectIcon';
 
-type BrowserInspectorTab = 'effects' | 'camera' | 'presets';
-
 interface InspectorPanelProps {
   studioMode: StudioMode;
   onChangeMode: (mode: StudioMode) => void;
+  browserTab: BrowserInspectorTab;
+  onChangeBrowserTab: (tab: BrowserInspectorTab) => void;
   motionSettings: MotionSettings;
   onChangeMotion: (patch: Partial<MotionSettings>) => void;
   selectedEffectId: string | null;
   onSelectEffect: (id: string) => void;
   onAddEffect: (type: EffectType) => void;
   onUpdateEffect: (id: string, patch: Partial<EffectEmitter>) => void;
+  onReorderEffect: (id: string, direction: 'up' | 'down') => void;
   onDuplicateEffect: (id: string) => void;
   onDeleteEffect: (id: string) => void;
   onClearEffects: () => void;
@@ -91,6 +100,15 @@ const COLOR_GRADES: Array<{ id: ColorGradePreset; label: string }> = [
   { id: 'ember-cinema', label: 'Ember Cinema' },
   { id: 'frost-steel', label: 'Frost Steel' },
   { id: 'anime-pop', label: 'High-Contrast' },
+];
+
+const HUE_SWATCHES: Array<{ label: string; deg: number; swatch: string }> = [
+  { label: 'Orig', deg: 0, swatch: 'bg-gradient-to-tr from-[#A1A1AF] to-white' },
+  { label: '+45°', deg: 45, swatch: 'bg-emerald-400' },
+  { label: '+110°', deg: 110, swatch: 'bg-cyan-400' },
+  { label: '+165°', deg: 165, swatch: 'bg-blue-500' },
+  { label: '-115°', deg: -115, swatch: 'bg-fuchsia-500' },
+  { label: '-45°', deg: -45, swatch: 'bg-rose-500' },
 ];
 
 const AI_PROMPT_PRESETS: Array<{ label: string; prompt: string }> = [
@@ -139,12 +157,15 @@ function EaseCurveGlyph({ ease, active }: { ease: MotionEase; active: boolean })
 export function InspectorPanel({
   studioMode,
   onChangeMode,
+  browserTab,
+  onChangeBrowserTab,
   motionSettings,
   onChangeMotion,
   selectedEffectId,
   onSelectEffect,
   onAddEffect,
   onUpdateEffect,
+  onReorderEffect,
   onDuplicateEffect,
   onDeleteEffect,
   onClearEffects,
@@ -167,9 +188,11 @@ export function InspectorPanel({
   onEditAiClip,
   onExtendAiClip,
 }: InspectorPanelProps) {
-  const [browserTab, setBrowserTab] = useState<BrowserInspectorTab>('effects');
-  const [effectCategory, setEffectCategory] = useState<'all' | EffectCategory>('all');
+  const [libraryExpanded, setLibraryExpanded] = useState(true);
+  const [effectCategory, setEffectCategory] = useState<'all' | EffectCategory>('anime');
   const [effectSearch, setEffectSearch] = useState('');
+  const [editingEffectId, setEditingEffectId] = useState<string | null>(null);
+  const [editingEffectName, setEditingEffectName] = useState('');
   const [newPresetName, setNewPresetName] = useState('');
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const [editingPresetName, setEditingPresetName] = useState('');
@@ -204,7 +227,7 @@ export function InspectorPanel({
     setNewPresetName('');
   };
 
-  const commitRename = (id: string) => {
+  const commitPresetRename = (id: string) => {
     const trimmed = editingPresetName.trim();
     if (trimmed) {
       onRenamePreset(id, trimmed);
@@ -213,15 +236,27 @@ export function InspectorPanel({
     setEditingPresetName('');
   };
 
+  const commitEffectRename = (id: string) => {
+    const trimmed = editingEffectName.trim();
+    if (trimmed) {
+      onUpdateEffect(id, { label: trimmed });
+    }
+    setEditingEffectId(null);
+    setEditingEffectName('');
+  };
+
+  const exportRes: ExportResolution = motionSettings.exportResolution ?? '720p';
+  const exportFps: ExportFps = motionSettings.exportFps ?? 30;
+
   return (
-    <aside className="w-full lg:w-[410px] xl:w-[430px] shrink-0 bg-[#121216] border-t lg:border-t-0 lg:border-l border-[#222229] flex flex-col">
-      {/* Mode Switcher */}
-      <div className="p-5 pb-4 border-b border-[#222229]">
+    <aside className="w-full lg:w-[410px] xl:w-[430px] shrink-0 bg-[#121216] border-t lg:border-t-0 lg:border-l border-[#222229] flex flex-col lg:h-[calc(100vh-3.5rem)] lg:sticky lg:top-14">
+      {/* Mode Switcher & Sub-Tabs */}
+      <div className="p-4 pb-3.5 border-b border-[#222229] shrink-0">
         <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0A0A0C] border border-[#222229]">
           <button
             type="button"
             onClick={() => onChangeMode('browser')}
-            className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               studioMode === 'browser'
                 ? 'bg-[#1F1F27] text-[#F4F4F6]'
                 : 'text-[#8E8E9B] hover:text-[#D4D4DC]'
@@ -232,7 +267,7 @@ export function InspectorPanel({
           <button
             type="button"
             onClick={() => onChangeMode('ai')}
-            className={`px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               studioMode === 'ai'
                 ? 'bg-[#1F1F27] text-[#F4F4F6]'
                 : 'text-[#8E8E9B] hover:text-[#D4D4DC]'
@@ -242,7 +277,6 @@ export function InspectorPanel({
           </button>
         </div>
 
-        {/* Sub-tabs inside Browser Motion to eliminate long wall scrolling */}
         {studioMode === 'browser' ? (
           <div className="grid grid-cols-3 gap-1 mt-3 pt-3 border-t border-[#1D1D25]">
             {(
@@ -260,7 +294,7 @@ export function InspectorPanel({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setBrowserTab(tab.id)}
+                  onClick={() => onChangeBrowserTab(tab.id)}
                   className={`py-1.5 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                     active
                       ? 'bg-[#F2B705]/15 text-[#F2B705]'
@@ -279,107 +313,127 @@ export function InspectorPanel({
         )}
       </div>
 
-      {/* Inspector Body */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-6">
+      {/* Inspector Scroll Body */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
         {studioMode === 'browser' ? (
           browserTab === 'effects' ? (
             <>
-              {/* After Effects-Style Searchable & Categorized Effects Library */}
+              {/* Collapsible Effects Library (eliminates cramped nested scrollbar trap) */}
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-medium text-[#D4D4DC]">Effects Library</span>
-                  <span className="text-[11px] font-mono tabular-nums text-[#8E8E9B]">
-                    {filteredEffects.length} / {EFFECT_CATALOG.length} VFX
-                  </span>
-                </div>
-
-                {/* Search Input */}
-                <div className="relative mb-2.5">
-                  <Search
-                    className="w-3.5 h-3.5 text-[#7D7D8A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={effectSearch}
-                    onChange={(e) => setEffectSearch(e.target.value)}
-                    placeholder="Search flare, glitch, saber, fire..."
-                    aria-label="Search effects library"
-                    className="w-full rounded-md bg-[#0A0A0C] border border-[#25252E] focus:border-[#F2B705] focus:outline-none pl-8 pr-7 py-1.5 text-xs text-[#F4F4F6] placeholder:text-[#636370]"
-                  />
-                  {effectSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setEffectSearch('')}
-                      aria-label="Clear effect search"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7D7D8A] hover:text-[#F4F4F6] cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                {/* Category Filter Tabs */}
-                <div
-                  role="tablist"
-                  aria-label="Effect categories"
-                  className="flex items-center gap-1 overflow-x-auto pb-2 mb-1"
+                <button
+                  type="button"
+                  onClick={() => setLibraryExpanded((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 mb-2 text-left group cursor-pointer"
                 >
-                  {EFFECT_CATEGORIES.map((cat) => {
-                    const active = effectCategory === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setEffectCategory(cat.id)}
-                        className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          active
-                            ? 'bg-[#F2B705]/15 text-[#F2B705]'
-                            : 'bg-[#17171D] text-[#8E8E9B] hover:text-[#E4E4EC]'
-                        }`}
-                      >
-                        {cat.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Library Grid */}
-                {filteredEffects.length === 0 ? (
-                  <p className="text-xs text-[#7D7D8A] py-4 text-center">
-                    No matching effects. Try clearing the search filter.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 gap-1.5 max-h-[228px] overflow-y-auto pr-1">
-                    {filteredEffects.map((item) => (
-                      <button
-                        key={item.type}
-                        type="button"
-                        onClick={() => onAddEffect(item.type)}
-                        className="flex items-start gap-2 px-2.5 py-2 rounded-md text-left bg-[#17171D] hover:bg-[#20202A] border border-[#26262F] hover:border-[#F2B705]/60 transition-colors cursor-pointer"
-                      >
-                        <EffectIcon type={item.type} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-[#E4E4EC] truncate leading-tight">
-                            {item.label}
-                          </div>
-                          <div className="text-[10px] text-[#848493] truncate mt-0.5 leading-tight">
-                            {item.subtitle}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-[#D4D4DC] group-hover:text-white transition-colors">
+                      Effects Library
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-[#8E8E9B]">
+                      {filteredEffects.length} / {EFFECT_CATALOG.length} VFX
+                    </span>
                   </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[#8E8E9B] group-hover:text-[#F2B705] transition-colors">
+                    <span>{libraryExpanded ? 'Collapse' : 'Browse'}</span>
+                    {libraryExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+
+                {libraryExpanded && (
+                  <>
+                    {/* Search Input */}
+                    <div className="relative mb-2">
+                      <Search
+                        className="w-3.5 h-3.5 text-[#7D7D8A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={effectSearch}
+                        onChange={(e) => setEffectSearch(e.target.value)}
+                        placeholder="Search laser, kamehameha, rune, flare..."
+                        aria-label="Search effects library"
+                        className="w-full rounded-md bg-[#0A0A0C] border border-[#25252E] focus:border-[#F2B705] focus:outline-none pl-8 pr-7 py-1.5 text-xs text-[#F4F4F6] placeholder:text-[#636370]"
+                      />
+                      {effectSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setEffectSearch('')}
+                          aria-label="Clear effect search"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7D7D8A] hover:text-[#F4F4F6] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Category Filter Tabs */}
+                    <div
+                      role="tablist"
+                      aria-label="Effect categories"
+                      className="flex flex-wrap items-center gap-1 pb-2.5"
+                    >
+                      {EFFECT_CATEGORIES.map((cat) => {
+                        const active = effectCategory === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setEffectCategory(cat.id)}
+                            className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              active
+                                ? 'bg-[#F2B705]/15 text-[#F2B705]'
+                                : 'bg-[#17171D] text-[#8E8E9B] hover:text-[#E4E4EC]'
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Library Grid */}
+                    {filteredEffects.length === 0 ? (
+                      <p className="text-xs text-[#7D7D8A] py-4 text-center">
+                        No matching effects. Try clearing the search filter.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {filteredEffects.map((item) => (
+                          <button
+                            key={item.type}
+                            type="button"
+                            onClick={() => onAddEffect(item.type)}
+                            className="flex items-start gap-2 px-2.5 py-2 rounded-md text-left bg-[#17171D] hover:bg-[#20202A] border border-[#26262F] hover:border-[#F2B705]/60 transition-colors cursor-pointer"
+                          >
+                            <EffectIcon type={item.type} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-[#E4E4EC] truncate leading-tight">
+                                {item.label}
+                              </div>
+                              <div className="text-[10px] text-[#848493] truncate mt-0.5 leading-tight">
+                                {item.subtitle}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
-              {/* Active Effect Layers List */}
+              {/* Active Effect Layers List (with z-order & rename) */}
               <div className="pt-4 border-t border-[#222229]">
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-medium text-[#D4D4DC]">
-                    Placed Effects ({motionSettings.effects.length})
+                    Placed Layers ({motionSettings.effects.length})
                   </span>
                   {motionSettings.effects.length > 0 && (
                     <button
@@ -393,72 +447,135 @@ export function InspectorPanel({
                 </div>
 
                 {motionSettings.effects.length === 0 ? (
-                  <p className="text-xs text-[#7D7D8A] py-3">
-                    No effects placed yet. Pick Thunder, Fire, Water, Ice, or another effect above to place it on your photo.
+                  <p className="text-xs text-[#7D7D8A] py-2">
+                    No effects placed yet. Pick any effect above or run Auto-Stage on the canvas.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {motionSettings.effects.map((emitter) => {
+                    {motionSettings.effects.map((emitter, index) => {
                       const isSelected = emitter.id === selectedEffectId;
+                      const isRenaming = editingEffectId === emitter.id;
                       return (
                         <div
                           key={emitter.id}
-                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border transition-colors ${
+                          className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors ${
                             isSelected
                               ? 'bg-[#1D1D26] border-[#F2B705]'
                               : 'bg-[#15151B] border-[#24242C] hover:border-[#343440]'
                           }`}
                         >
-                          <button
-                            type="button"
-                            onClick={() => onSelectEffect(emitter.id)}
-                            className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
-                          >
-                            <EffectIcon type={emitter.type} />
-                            <span
-                              className={`text-xs font-medium truncate ${
-                                emitter.enabled ? 'text-[#F4F4F6]' : 'text-[#6D6D7A] line-through'
-                              }`}
+                          {isRenaming ? (
+                            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                              <input
+                                type="text"
+                                value={editingEffectName}
+                                onChange={(e) => setEditingEffectName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitEffectRename(emitter.id);
+                                  if (e.key === 'Escape') setEditingEffectId(null);
+                                }}
+                                autoFocus
+                                className="flex-1 min-w-0 rounded bg-[#0A0A0C] border border-[#F2B705] px-2 py-0.5 text-xs text-[#F4F4F6] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => commitEffectRename(emitter.id)}
+                                aria-label="Save layer name"
+                                className="p-1 text-[#F2B705] hover:text-[#F7C734] cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onSelectEffect(emitter.id)}
+                              className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer py-0.5"
                             >
-                              {emitter.label}
-                            </span>
-                            <span className="text-[11px] font-mono tabular-nums text-[#7D7D8A] shrink-0">
-                              {Math.round(emitter.x * 100)},{Math.round(emitter.y * 100)}
-                            </span>
-                          </button>
+                              <EffectIcon type={emitter.type} />
+                              <span
+                                className={`text-xs font-medium truncate ${
+                                  emitter.enabled ? 'text-[#F4F4F6]' : 'text-[#6D6D7A] line-through'
+                                }`}
+                              >
+                                {emitter.label}
+                              </span>
+                            </button>
+                          )}
 
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateEffect(emitter.id, { enabled: !emitter.enabled })
-                              }
-                              aria-label={emitter.enabled ? `Hide ${emitter.label}` : `Show ${emitter.label}`}
-                              className="p-1 text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
-                            >
-                              {emitter.enabled ? (
-                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                              ) : (
-                                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                          {!isRenaming && (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              {motionSettings.effects.length > 1 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={index === 0}
+                                    onClick={() => onReorderEffect(emitter.id, 'up')}
+                                    aria-label={`Move ${emitter.label} behind`}
+                                    title="Move behind (lower layer)"
+                                    className="p-1 text-[#7D7D8A] hover:text-[#F4F4F6] disabled:opacity-25 cursor-pointer"
+                                  >
+                                    <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={index === motionSettings.effects.length - 1}
+                                    onClick={() => onReorderEffect(emitter.id, 'down')}
+                                    aria-label={`Move ${emitter.label} forward`}
+                                    title="Move forward (top layer)"
+                                    className="p-1 text-[#7D7D8A] hover:text-[#F4F4F6] disabled:opacity-25 cursor-pointer"
+                                  >
+                                    <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                                  </button>
+                                </>
                               )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDuplicateEffect(emitter.id)}
-                              aria-label={`Duplicate ${emitter.label}`}
-                              className="p-1 text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteEffect(emitter.id)}
-                              aria-label={`Remove ${emitter.label}`}
-                              className="p-1 text-[#8E8E9B] hover:text-red-400 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingEffectId(emitter.id);
+                                  setEditingEffectName(emitter.label);
+                                }}
+                                aria-label={`Rename ${emitter.label}`}
+                                title="Rename layer"
+                                className="p-1 text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateEffect(emitter.id, { enabled: !emitter.enabled })
+                                }
+                                aria-label={emitter.enabled ? `Hide ${emitter.label}` : `Show ${emitter.label}`}
+                                title={emitter.enabled ? 'Hide layer' : 'Show layer'}
+                                className="p-1 text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+                              >
+                                {emitter.enabled ? (
+                                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                ) : (
+                                  <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDuplicateEffect(emitter.id)}
+                                aria-label={`Duplicate ${emitter.label}`}
+                                title="Duplicate layer"
+                                className="p-1 text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+                              >
+                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteEffect(emitter.id)}
+                                aria-label={`Remove ${emitter.label}`}
+                                title="Delete layer"
+                                className="p-1 text-[#8E8E9B] hover:text-red-400 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -471,7 +588,7 @@ export function InspectorPanel({
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-xs font-medium text-[#F4F4F6]">
                         <EffectIcon type={selectedEffect.type} />
-                        <span>{selectedEffect.label} Controls</span>
+                        <span className="truncate">{selectedEffect.label} Controls</span>
                       </div>
                       <button
                         type="button"
@@ -480,12 +597,13 @@ export function InspectorPanel({
                             x: 0.5,
                             y: 0.5,
                             rotation: 0,
+                            hueShift: 0,
                             particleGravity: 0,
                             startPct: 0,
                             endPct: 1,
                           })
                         }
-                        className="text-[11px] text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer"
+                        className="text-[11px] text-[#8E8E9B] hover:text-[#F4F4F6] transition-colors cursor-pointer shrink-0"
                       >
                         Reset
                       </button>
@@ -588,6 +706,50 @@ export function InspectorPanel({
                       />
                     </div>
 
+                    {/* Color Hue Shift + Quick Tint Swatches */}
+                    <div>
+                      <div className="flex items-center justify-between text-xs mb-1">
+                        <span className="text-[#A1A1AF]">Color Hue Shift</span>
+                        <span className="font-mono tabular-nums text-[#F4F4F6]">
+                          {(selectedEffect.hueShift ?? 0) > 0
+                            ? `+${selectedEffect.hueShift}°`
+                            : `${selectedEffect.hueShift ?? 0}°`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        value={selectedEffect.hueShift ?? 0}
+                        onChange={(e) =>
+                          onUpdateEffect(selectedEffect.id, { hueShift: Number(e.target.value) })
+                        }
+                        aria-label="Color Hue Shift"
+                        className="studio-slider w-full"
+                      />
+                      <div className="grid grid-cols-6 gap-1.5 mt-2">
+                        {HUE_SWATCHES.map((sw) => {
+                          const active = (selectedEffect.hueShift ?? 0) === sw.deg;
+                          return (
+                            <button
+                              key={sw.label}
+                              type="button"
+                              onClick={() => onUpdateEffect(selectedEffect.id, { hueShift: sw.deg })}
+                              title={`Shift hue ${sw.label}`}
+                              className={`flex items-center justify-center gap-1 py-1 rounded border text-[10px] font-mono tabular-nums transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[#1F1F29] border-[#F2B705] text-[#F4F4F6]'
+                                  : 'bg-[#15151B] border-[#25252E] text-[#8E8E9B] hover:text-[#F4F4F6]'
+                              }`}
+                            >
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${sw.swatch}`} />
+                              <span>{sw.label === 'Orig' ? '0°' : sw.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div>
                       <div className="flex items-center justify-between text-xs mb-1">
                         <span className="text-[#A1A1AF]">Particle Gravity</span>
@@ -609,7 +771,7 @@ export function InspectorPanel({
                         className="studio-slider w-full"
                       />
                       <p className="text-[11px] text-[#7D7D8A] mt-1">
-                        Pulls particles and arcs toward the animation focal point (use Camera Aim to move it).
+                        Pulls particles and arcs toward the Camera Aim focal point (shown as a dotted line).
                       </p>
                     </div>
                   </div>
@@ -648,7 +810,7 @@ export function InspectorPanel({
                 <div className="flex items-center justify-between mb-2">
                   <label className="text-xs font-medium text-[#D4D4DC]">Duration</label>
                   <span className="text-xs font-mono tabular-nums text-[#8E8E9B]">
-                    {motionSettings.durationSec}s · 30 fps
+                    {motionSettings.durationSec}s · {exportFps} fps
                   </span>
                 </div>
                 <div className="grid grid-cols-4 gap-2">
@@ -669,6 +831,58 @@ export function InspectorPanel({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Export Quality & Frame Rate */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#D4D4DC] mb-1.5">
+                    Export Quality
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['720p', '1080p'] as const).map((res) => {
+                      const active = exportRes === res;
+                      return (
+                        <button
+                          key={res}
+                          type="button"
+                          onClick={() => onChangeMotion({ exportResolution: res })}
+                          className={`py-1.5 rounded-md text-xs font-mono tabular-nums border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#F2B705]/12 border-[#F2B705] text-[#F4F4F6]'
+                              : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                          }`}
+                        >
+                          {res}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#D4D4DC] mb-1.5">
+                    Frame Rate
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([30, 60] as const).map((fps) => {
+                      const active = exportFps === fps;
+                      return (
+                        <button
+                          key={fps}
+                          type="button"
+                          onClick={() => onChangeMotion({ exportFps: fps })}
+                          className={`py-1.5 rounded-md text-xs font-mono tabular-nums border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#F2B705]/12 border-[#F2B705] text-[#F4F4F6]'
+                              : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                          }`}
+                        >
+                          {fps} fps
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -749,6 +963,32 @@ export function InspectorPanel({
                     })}
                   </div>
                 </div>
+
+                {/* Beat-Sync Impact Camera Punch */}
+                <div className="mt-4 pt-3.5 border-t border-[#1D1D25] space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#D4D4DC]">
+                      <Zap className="w-3.5 h-3.5 text-[#F2B705]" aria-hidden="true" />
+                      <span>Beat-Sync Impact Punch</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeMotion({ beatSyncImpact: !(motionSettings.beatSyncImpact ?? true) })
+                      }
+                      className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors cursor-pointer ${
+                        motionSettings.beatSyncImpact
+                          ? 'bg-[#F2B705]/15 border-[#F2B705]/45 text-[#F2B705]'
+                          : 'bg-[#17171D] border-[#27272F] text-[#8E8E9B]'
+                      }`}
+                    >
+                      {motionSettings.beatSyncImpact ? 'Active' : 'Off'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#8E8E9B] leading-relaxed">
+                    Triggers a kinetic camera zoom-kick and flash right when staggered effects cue in on the timeline.
+                  </p>
+                </div>
               </div>
 
               {/* Cinema Color Grade & Vignette */}
@@ -816,7 +1056,7 @@ export function InspectorPanel({
                   </button>
                 </div>
                 <p className="text-[11px] text-[#8E8E9B] leading-relaxed">
-                  Automatically synthesizes stereo thunder, fire, water, ice, and blade audio synced to your action timeline and baked into exported WebM videos.
+                  Synthesizes stereo thunder, ki beams, summoning chimes, fire, water, and blade audio baked into exported WebM videos.
                 </p>
                 {motionSettings.audioEnabled && (
                   <div>
@@ -865,7 +1105,7 @@ export function InspectorPanel({
                   </button>
                 </div>
                 <p className="text-[11px] text-[#8E8E9B] leading-relaxed">
-                  Adds a subtle AvESLuTion Kinoframe corner mark onto live previews and exported WebM videos.
+                  Adds a subtle AvESLuTion Kinoframe corner mark onto live previews, PNG snapshots, and exported WebM videos.
                 </p>
               </div>
             </>
@@ -878,7 +1118,7 @@ export function InspectorPanel({
                   Save Current Setup
                 </label>
                 <p className="text-[11px] text-[#8E8E9B] mb-2.5 leading-relaxed">
-                  Saves your camera motion, color grade, vignette, audio, and all {motionSettings.effects.length} placed effects for instant reuse on any photo.
+                  Saves your camera motion, easing, color grade, vignette, audio, and all {motionSettings.effects.length} placed effects for reuse on any photo.
                 </p>
                 <div className="flex items-center gap-2">
                   <input
@@ -934,7 +1174,7 @@ export function InspectorPanel({
                                   value={editingPresetName}
                                   onChange={(e) => setEditingPresetName(e.target.value)}
                                   onKeyDown={(e) => {
-                                    if (e.key === 'Enter') commitRename(preset.id);
+                                    if (e.key === 'Enter') commitPresetRename(preset.id);
                                     if (e.key === 'Escape') setEditingPresetId(null);
                                   }}
                                   autoFocus
@@ -942,7 +1182,7 @@ export function InspectorPanel({
                                 />
                                 <button
                                   type="button"
-                                  onClick={() => commitRename(preset.id)}
+                                  onClick={() => commitPresetRename(preset.id)}
                                   aria-label="Confirm rename"
                                   className="p-1 text-[#F2B705] hover:text-[#F7C734] cursor-pointer"
                                 >
@@ -1218,8 +1458,8 @@ export function InspectorPanel({
         )}
       </div>
 
-      {/* Bottom Action Footer */}
-      <div className="p-5 border-t border-[#222229] bg-[#101014]">
+      {/* Pinned Bottom Action Footer */}
+      <div className="p-4 border-t border-[#222229] bg-[#101014] shrink-0">
         {studioMode === 'browser' ? (
           <button
             type="button"
@@ -1236,8 +1476,8 @@ export function InspectorPanel({
               {isRenderingLocal
                 ? 'Rendering WebM...'
                 : motionSettings.audioEnabled
-                  ? 'Render Video + Audio (.webm)'
-                  : 'Render Local Video (.webm)'}
+                  ? `Render ${exportRes} Video + Audio (.webm)`
+                  : `Render ${exportRes} Video (.webm)`}
             </span>
           </button>
         ) : (

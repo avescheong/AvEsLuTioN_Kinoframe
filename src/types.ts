@@ -4,6 +4,18 @@ export type StudioMode = 'browser' | 'ai';
 
 export type NavSection = 'stage' | 'motion' | 'ai' | 'exports';
 
+export type BrowserInspectorTab = 'effects' | 'camera' | 'presets';
+
+export type AutoStageStyle =
+  | 'anime-powerup'
+  | 'boss-clash'
+  | 'arcane-ritual'
+  | 'cinema-trailer';
+
+export type ExportResolution = '720p' | '1080p';
+
+export type ExportFps = 30 | 60;
+
 export type CameraPreset =
   | 'push-in'
   | 'pull-out'
@@ -14,7 +26,7 @@ export type CameraPreset =
 
 export type MotionEase = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
 
-export type EffectCategory = 'elemental' | 'action' | 'optical' | 'glitch';
+export type EffectCategory = 'anime' | 'elemental' | 'action' | 'optical' | 'glitch';
 
 export type EffectType =
   | 'thunder'
@@ -34,7 +46,15 @@ export type EffectType =
   | 'light-leak'
   | 'cyber-portal'
   | 'speed-lines'
-  | 'rain-sparks';
+  | 'rain-sparks'
+  | 'laser-eyes'
+  | 'kamehameha'
+  | 'summoning-rune'
+  | 'super-aura'
+  | 'spirit-bomb'
+  | 'sakura-storm'
+  | 'anime-glint'
+  | 'impact-frame';
 
 export type ColorGradePreset =
   | 'original'
@@ -52,6 +72,7 @@ export interface EffectEmitter {
   scale: number; // 0.4 to 2.0
   intensity: number; // 0 to 100
   rotation: number; // -180 to 180 degrees
+  hueShift?: number; // -180 to 180 degrees color tint shift
   particleGravity: number; // 0 to 100 pull toward animation focal point
   startPct: number; // 0 to 1 clip timeline start
   endPct: number; // 0 to 1 clip timeline end
@@ -82,6 +103,9 @@ export interface MotionSettings {
   audioEnabled: boolean;
   audioVolume: number; // 0 to 100
   brandWatermark?: boolean;
+  beatSyncImpact?: boolean;
+  exportResolution?: ExportResolution;
+  exportFps?: ExportFps;
 }
 
 export interface MotionPreset {

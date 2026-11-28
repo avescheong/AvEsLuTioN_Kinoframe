@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent } from 'react';
 import {
+  Camera,
+  ChevronDown,
   Columns2,
   Crosshair,
   Download,
@@ -15,8 +17,10 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from 'lucide-react';
+import { getEffectCatalogItem } from '../data/effectsCatalog';
 import {
   computeCameraTransform,
   frameToScreenNorm,
@@ -25,9 +29,11 @@ import {
   screenToFrameNorm,
 } from '../engine/motionCanvas';
 import type { CameraTransform } from '../engine/motionCanvas';
+import type { SceneAnalysis } from '../engine/sceneAnalyzer';
 import { ProceduralSoundEngine } from '../engine/soundEngine';
 import type {
   AspectRatio,
+  AutoStageStyle,
   EffectEmitter,
   MotionSettings,
   RenderedClip,
@@ -53,7 +59,13 @@ interface StageViewportProps {
   selectedEffectId: string | null;
   onSelectEffect: (id: string) => void;
   onMoveEffect: (id: string, x: number, y: number) => void;
+  onRotateEffect: (id: string, rotation: number) => void;
+  onToggleEffectEnabled: (id: string) => void;
   onUpdateEffectTiming: (id: string, startPct: number, endPct: number) => void;
+  onAutoStaggerEffects: () => void;
+  onSyncAllEffects: () => void;
+  onAutoStage: (style: AutoStageStyle) => SceneAnalysis | null;
+  onCaptureSnapshot: (timeSec: number) => void;
   onToggleAudio: () => void;
   aiAspectRatio: AspectRatio;
   aiDurationLabel: string;
@@ -66,6 +78,33 @@ interface StageViewportProps {
   onCancelLocalRender: () => void;
   isGeneratingAi: boolean;
 }
+
+const AUTO_STAGE_STYLES: Array<{
+  id: AutoStageStyle;
+  title: string;
+  desc: string;
+}> = [
+  {
+    id: 'anime-powerup',
+    title: 'Anime Power-Up',
+    desc: 'Super Aura → Eye Glint → Ki Wave → Impact Hit',
+  },
+  {
+    id: 'boss-clash',
+    title: 'Boss Clash',
+    desc: 'Gravity Thunder → Gaze Laser Eyes → Shockwave',
+  },
+  {
+    id: 'arcane-ritual',
+    title: 'Arcane Ritual',
+    desc: 'Summoning Rune → Spirit Core → Sakura Drift',
+  },
+  {
+    id: 'cinema-trailer',
+    title: 'Cinema Trailer',
+    desc: 'Light Shafts → Anamorphic Flare → Ember Rain',
+  },
+];
 
 function formatTimecode(seconds: number): string {
   const clamped = Math.max(0, seconds);
@@ -91,7 +130,13 @@ export function StageViewport({
   selectedEffectId,
   onSelectEffect,
   onMoveEffect,
+  onRotateEffect,
+  onToggleEffectEnabled,
   onUpdateEffectTiming,
+  onAutoStaggerEffects,
+  onSyncAllEffects,
+  onAutoStage,
+  onCaptureSnapshot,
   onToggleAudio,
   aiAspectRatio,
   aiDurationLabel,
@@ -106,15 +151,23 @@ export function StageViewport({
 }: StageViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const autoStageMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [currentTime, setCurrentTime] = useState(0);
   const [showFocalPicker, setShowFocalPicker] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
   const [compareSplitX, setCompareSplitX] = useState(0.5);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [draggingFocal, setDraggingFocal] = useState(false);
   const [draggingEffectId, setDraggingEffectId] = useState<string | null>(null);
+  const [aimingEffectId, setAimingEffectId] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
+
+  // Director Auto-Stage UI & live hotspot scan visualization
+  const [autoStageMenuOpen, setAutoStageMenuOpen] = useState(false);
+  const [scanOverlay, setScanOverlay] = useState<SceneAnalysis | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
 
   const timeRef = useRef(0);
   const settingsRef = useRef(motionSettings);
@@ -152,9 +205,24 @@ export function StageViewport({
     audioUnlockedRef.current = audioUnlocked;
   }, [audioUnlocked]);
 
-  // Dispose Web Audio engine on unmount
+  // Close Auto-Stage popover on outside click
+  useEffect(() => {
+    if (!autoStageMenuOpen) return;
+    const onPointerDown = (e: globalThis.PointerEvent) => {
+      if (autoStageMenuRef.current && !autoStageMenuRef.current.contains(e.target as Node)) {
+        setAutoStageMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [autoStageMenuOpen]);
+
+  // Dispose Web Audio engine & scan timer on unmount
   useEffect(() => {
     return () => {
+      if (scanTimerRef.current !== null) {
+        window.clearTimeout(scanTimerRef.current);
+      }
       soundEngineRef.current?.dispose();
       soundEngineRef.current = null;
       audioCtxRef.current?.close().catch(() => {});
@@ -186,13 +254,25 @@ export function StageViewport({
     onToggleAudio();
   };
 
+  const handlePlayToggleClick = () => {
+    if (!audioUnlocked && motionSettings.audioEnabled) {
+      void ensureLiveSoundEngine();
+    }
+    onTogglePlaying();
+  };
+
   const activeAspectRatio: AspectRatio = activeClip
     ? activeClip.aspectRatio
     : studioMode === 'browser'
       ? motionSettings.aspectRatio
       : aiAspectRatio;
 
-  const { width: canvasW, height: canvasH } = getCanvasDimensions(motionSettings.aspectRatio);
+  // Keep live preview canvas crisp at 720p while export honors exportResolution
+  const { width: canvasW, height: canvasH } = getCanvasDimensions(motionSettings.aspectRatio, '720p');
+  const exportDims = getCanvasDimensions(
+    motionSettings.aspectRatio,
+    motionSettings.exportResolution ?? '720p'
+  );
 
   // Live 60fps preview animation loop + synced procedural stereo audio
   useEffect(() => {
@@ -278,9 +358,36 @@ export function StageViewport({
   };
 
   const handleRestart = () => {
+    if (!audioUnlocked && motionSettings.audioEnabled) {
+      void ensureLiveSoundEngine();
+    }
     handleScrub(0);
     if (!isPlaying) {
       onTogglePlaying();
+    }
+  };
+
+  const handleRunAutoStage = (style: AutoStageStyle) => {
+    setAutoStageMenuOpen(false);
+    setCompareMode(false);
+    setShowFocalPicker(false);
+    if (!audioUnlocked && motionSettings.audioEnabled) {
+      void ensureLiveSoundEngine();
+    }
+    const analysis = onAutoStage(style);
+    handleScrub(0);
+    if (!isPlaying) {
+      onTogglePlaying();
+    }
+    if (analysis) {
+      setScanOverlay(analysis);
+      if (scanTimerRef.current !== null) {
+        window.clearTimeout(scanTimerRef.current);
+      }
+      scanTimerRef.current = window.setTimeout(() => {
+        setScanOverlay(null);
+        scanTimerRef.current = null;
+      }, 1500);
     }
   };
 
@@ -301,6 +408,25 @@ export function StageViewport({
     return screenToFrameNorm(sx, sy, canvasW, canvasH, cam);
   };
 
+  const computeAimAngleFromPointer = (
+    clientX: number,
+    clientY: number,
+    emitter: EffectEmitter
+  ): number | null => {
+    const box = stageBoxRef.current;
+    if (!box) return null;
+    const rect = box.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const pinScreen = frameToScreenNorm(emitter.x, emitter.y, canvasW, canvasH, liveCam);
+    const pinPxX = rect.left + pinScreen.x * rect.width;
+    const pinPxY = rect.top + pinScreen.y * rect.height;
+    const rawRad = Math.atan2(clientY - pinPxY, clientX - pinPxX) - liveCam.rotation;
+    let deg = Math.round((rawRad * 180) / Math.PI);
+    while (deg > 180) deg -= 360;
+    while (deg < -180) deg += 360;
+    return deg;
+  };
+
   const handleStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     const box = stageBoxRef.current;
     if (!box) return;
@@ -318,6 +444,8 @@ export function StageViewport({
     if (!coords) return;
 
     if (showFocalPicker) {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDraggingFocal(true);
       onUpdateFocalPoint(coords.x, coords.y);
       return;
     }
@@ -339,6 +467,22 @@ export function StageViewport({
       return;
     }
 
+    if (draggingFocal) {
+      const coords = pointerToFrameCoords(event.clientX, event.clientY);
+      if (coords) onUpdateFocalPoint(coords.x, coords.y);
+      return;
+    }
+
+    if (aimingEffectId) {
+      const emitter = motionSettings.effects.find((e) => e.id === aimingEffectId);
+      if (!emitter) return;
+      const nextAngle = computeAimAngleFromPointer(event.clientX, event.clientY, emitter);
+      if (nextAngle !== null) {
+        onRotateEffect(aimingEffectId, nextAngle);
+      }
+      return;
+    }
+
     if (!draggingEffectId) return;
     const coords = pointerToFrameCoords(event.clientX, event.clientY);
     if (!coords) return;
@@ -346,22 +490,17 @@ export function StageViewport({
   };
 
   const handleStagePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    if (draggingSplit) {
+    if (draggingSplit || draggingFocal || draggingEffectId || aimingEffectId) {
       try {
         event.currentTarget.releasePointerCapture(event.pointerId);
       } catch {
         // Ignore
       }
-      setDraggingSplit(false);
     }
-    if (draggingEffectId) {
-      try {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      } catch {
-        // Ignore
-      }
-      setDraggingEffectId(null);
-    }
+    setDraggingSplit(false);
+    setDraggingFocal(false);
+    setDraggingEffectId(null);
+    setAimingEffectId(null);
   };
 
   const handlePinPointerDown = (event: PointerEvent<HTMLButtonElement>, emitter: EffectEmitter) => {
@@ -371,6 +510,15 @@ export function StageViewport({
       stageBoxRef.current.setPointerCapture(event.pointerId);
     }
     setDraggingEffectId(emitter.id);
+  };
+
+  const handleAimPointerDown = (event: PointerEvent<HTMLButtonElement>, emitter: EffectEmitter) => {
+    event.stopPropagation();
+    onSelectEffect(emitter.id);
+    if (stageBoxRef.current) {
+      stageBoxRef.current.setPointerCapture(event.pointerId);
+    }
+    setAimingEffectId(emitter.id);
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -399,6 +547,7 @@ export function StageViewport({
       : 'No image selected';
 
   const enabledEffectCount = motionSettings.effects.filter((e) => e.enabled).length;
+  const exportFps = motionSettings.exportFps ?? 30;
 
   const headerMeta = activeClip
     ? `${activeClip.aspectRatio} · ${activeClip.durationLabel} · ${activeClip.resolutionLabel} · ${
@@ -409,7 +558,7 @@ export function StageViewport({
             : 'Local WebM'
       }`
     : studioMode === 'browser'
-      ? `${motionSettings.aspectRatio} · ${motionSettings.durationSec}s · ${canvasW}×${canvasH} · ${enabledEffectCount} ${
+      ? `${motionSettings.aspectRatio} · ${motionSettings.durationSec}s · ${exportDims.width}×${exportDims.height} · ${exportFps} fps · ${enabledEffectCount} ${
           enabledEffectCount === 1 ? 'effect' : 'effects'
         }`
       : `${aiAspectRatio} · ${aiDurationLabel} · ${selectedImages.length} ${
@@ -418,15 +567,47 @@ export function StageViewport({
 
   const isLiveSoundActive = audioUnlocked && motionSettings.audioEnabled;
 
+  // Selected emitter geometry for Aim Handle & Gravity Tether
+  const selectedEmitter =
+    showPins && !showFocalPicker && !compareMode
+      ? motionSettings.effects.find((e) => e.id === selectedEffectId && e.enabled) ?? null
+      : null;
+  const selectedIsDirectional = selectedEmitter
+    ? Boolean(getEffectCatalogItem(selectedEmitter.type).directional)
+    : false;
+  const selectedPinScreen = selectedEmitter
+    ? frameToScreenNorm(selectedEmitter.x, selectedEmitter.y, canvasW, canvasH, liveCam)
+    : null;
+  const focalScreen = frameToScreenNorm(
+    motionSettings.focalX,
+    motionSettings.focalY,
+    canvasW,
+    canvasH,
+    liveCam
+  );
+
+  // Aim handle offset in percentage of container (accounting for aspect ratio)
+  let aimTipPct: { x: number; y: number } | null = null;
+  if (selectedEmitter && selectedIsDirectional && selectedPinScreen) {
+    const totalRot = liveCam.rotation + (selectedEmitter.rotation * Math.PI) / 180;
+    const armLenPx = Math.min(canvasW, canvasH) * 0.14;
+    const tipX = selectedPinScreen.x + (Math.cos(totalRot) * armLenPx) / canvasW;
+    const tipY = selectedPinScreen.y + (Math.sin(totalRot) * armLenPx) / canvasH;
+    aimTipPct = {
+      x: Math.max(0.03, Math.min(0.97, tipX)),
+      y: Math.max(0.03, Math.min(0.97, tipY)),
+    };
+  }
+
   return (
     <section
-      className="flex flex-col flex-1 min-h-0"
+      className="flex flex-col shrink-0"
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       {/* Clean unboxed monitor metadata header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#222229]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#222229] shrink-0">
         <div className="min-w-0">
           <h1 className="text-base font-semibold tracking-tight text-[#F4F4F6] truncate">
             {headerTitle}
@@ -442,7 +623,7 @@ export function StageViewport({
                 download={`${activeClip.title.replace(/\.[^.]+$/, '')}_${activeClip.aspectRatio.replace(':', 'x')}.${
                   activeClip.mimeType.includes('mp4') ? 'mp4' : 'webm'
                 }`}
-                className="inline-flex items-center gap-1.5 text-[#F2B705] hover:text-[#F7C734] font-medium transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#F2B705] hover:bg-[#F7C734] text-[#0A0A0C] font-semibold transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Download Video</span>
@@ -450,7 +631,7 @@ export function StageViewport({
               <button
                 type="button"
                 onClick={onExitClipPreview}
-                className="inline-flex items-center gap-1.5 text-[#A1A1AF] hover:text-[#F4F4F6] transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#2B2B36] text-[#D4D4DC] hover:text-[#F4F4F6] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Back to Stage</span>
@@ -459,7 +640,54 @@ export function StageViewport({
           ) : (
             studioMode === 'browser' && (
               <>
-                <div className="flex items-center gap-1 mr-1">
+                {/* BOLD INNOVATION: Director Auto-Stage Scene Choreographer */}
+                <div ref={autoStageMenuRef} className="relative">
+                  <button
+                    type="button"
+                    disabled={loadedElements.length === 0}
+                    onClick={() => setAutoStageMenuOpen((open) => !open)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#2563EB]/20 hover:bg-[#2563EB]/30 text-[#93C5FD] border border-[#60A5FA]/45 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-[#60A5FA]" aria-hidden="true" />
+                    <span>Auto-Stage</span>
+                    <ChevronDown className="w-3 h-3 opacity-80" aria-hidden="true" />
+                  </button>
+
+                  {autoStageMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Director Auto-Stage choreography styles"
+                      className="absolute right-0 mt-1.5 w-72 z-40 rounded-lg bg-[#14141B] border border-[#2D2D3A] shadow-2xl p-2 space-y-1"
+                    >
+                      <div className="px-2 py-1.5 border-b border-[#22222C]">
+                        <p className="text-xs font-semibold text-[#F4F4F6]">
+                          Director Auto-Stage
+                        </p>
+                        <p className="text-[11px] text-[#8E8E9B] mt-0.5 leading-snug">
+                          Scans your image for energy hotspots &amp; gaze focus, then choreographs a 3-act sequence.
+                        </p>
+                      </div>
+                      {AUTO_STAGE_STYLES.map((style) => (
+                        <button
+                          key={style.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleRunAutoStage(style.id)}
+                          className="w-full text-left px-2.5 py-2 rounded-md hover:bg-[#1E1E29] transition-colors cursor-pointer group"
+                        >
+                          <div className="text-xs font-semibold text-[#F4F4F6] group-hover:text-[#F2B705] transition-colors">
+                            {style.title}
+                          </div>
+                          <div className="text-[11px] text-[#8E8E9B] mt-0.5 leading-tight">
+                            {style.desc}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={onUndo}
@@ -542,7 +770,7 @@ export function StageViewport({
       </div>
 
       {/* Main Darkroom Viewport */}
-      <div className="relative flex-1 min-h-[320px] lg:min-h-[420px] my-3.5 rounded-xl bg-[#050507] border border-[#222229] flex items-center justify-center overflow-hidden p-4">
+      <div className="relative h-[340px] sm:h-[400px] lg:h-[420px] xl:h-[450px] my-3 rounded-xl bg-[#050507] border border-[#222229] flex items-center justify-center overflow-hidden p-3 sm:p-4">
         {isDraggingFile && (
           <div className="absolute inset-3 z-20 rounded-lg border-2 border-dashed border-[#F2B705] bg-[#0A0A0C]/90 flex flex-col items-center justify-center gap-2 pointer-events-none">
             <Upload className="w-7 h-7 text-[#F2B705]" aria-hidden="true" />
@@ -553,7 +781,7 @@ export function StageViewport({
         {activeClip ? (
           <div
             className={`relative w-full h-full flex items-center justify-center ${
-              activeAspectRatio === '9:16' ? 'max-w-[340px]' : 'max-w-full'
+              activeAspectRatio === '9:16' ? 'max-w-[260px]' : 'max-w-full'
             }`}
           >
             <video
@@ -563,7 +791,7 @@ export function StageViewport({
               autoPlay
               loop
               playsInline
-              className="max-h-[480px] w-full rounded-lg bg-black object-contain"
+              className="max-h-full w-full rounded-lg bg-black object-contain"
               style={{
                 aspectRatio: activeAspectRatio === '16:9' ? '16 / 9' : '9 / 16',
               }}
@@ -574,13 +802,15 @@ export function StageViewport({
             <Upload className="w-8 h-8 text-[#636370] mx-auto mb-3" aria-hidden="true" />
             <p className="text-sm font-medium text-[#F4F4F6]">Drop an image here to start animating</p>
             <p className="text-xs text-[#8E8E9B] mt-1.5 leading-relaxed">
-              Upload any JPG, PNG, or WebP action photo or illustration to place elemental effects and export video.
+              Upload any JPG, PNG, or WebP action photo or illustration to place effects and export video.
             </p>
           </div>
         ) : studioMode === 'ai' ? (
           <div
             className={`relative overflow-hidden rounded-lg bg-black border border-[#25252D] transition-all duration-200 ${
-              aiAspectRatio === '9:16' ? 'h-full max-h-[480px] aspect-[9/16]' : 'w-full max-w-[820px] aspect-video'
+              aiAspectRatio === '9:16'
+                ? 'h-full aspect-[9/16]'
+                : 'h-full max-w-full aspect-video'
             }`}
           >
             {primaryImage && (
@@ -616,8 +846,8 @@ export function StageViewport({
             onPointerCancel={handleStagePointerUp}
             className={`relative overflow-hidden rounded-lg bg-black border border-[#25252D] select-none touch-none ${
               motionSettings.aspectRatio === '9:16'
-                ? 'h-full max-h-[480px] aspect-[9/16]'
-                : 'w-full max-w-[840px] aspect-video'
+                ? 'h-full aspect-[9/16]'
+                : 'h-full max-w-full aspect-video'
             } ${
               compareMode
                 ? 'cursor-ew-resize'
@@ -632,6 +862,103 @@ export function StageViewport({
               height={canvasH}
               className="w-full h-full block pointer-events-none"
             />
+
+            {/* Director Auto-Stage Visual Hotspot Lock Overlay */}
+            {scanOverlay && (
+              <div className="pointer-events-none absolute inset-0 z-25">
+                {[
+                  scanOverlay.energyPrimary,
+                  scanOverlay.energySecondary,
+                  scanOverlay.eyeAnchor,
+                ].map((pt) => {
+                  const sPos = frameToScreenNorm(pt.x, pt.y, canvasW, canvasH, liveCam);
+                  return (
+                    <div
+                      key={pt.label}
+                      style={{ left: `${sPos.x * 100}%`, top: `${sPos.y * 100}%` }}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
+                    >
+                      <div className="w-10 h-10 rounded-full border border-[#60A5FA] bg-[#60A5FA]/15 flex items-center justify-center">
+                        <div className="w-2 h-2 rounded-full bg-[#F2B705]" />
+                      </div>
+                      <span className="mt-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-[#93C5FD] whitespace-nowrap">
+                        {pt.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* SVG Vector Guides: Gravity Tether + Directional Aim Ray */}
+            {selectedEmitter && selectedPinScreen && (
+              <svg
+                className="pointer-events-none absolute inset-0 w-full h-full z-10"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {(selectedEmitter.particleGravity ?? 0) > 0 && (
+                  <>
+                    <line
+                      x1={selectedPinScreen.x * 100}
+                      y1={selectedPinScreen.y * 100}
+                      x2={focalScreen.x * 100}
+                      y2={focalScreen.y * 100}
+                      stroke="rgba(242, 183, 5, 0.55)"
+                      strokeWidth="0.35"
+                      strokeDasharray="1.2 1.2"
+                    />
+                    <circle
+                      cx={focalScreen.x * 100}
+                      cy={focalScreen.y * 100}
+                      r="1.1"
+                      fill="none"
+                      stroke="rgba(242, 183, 5, 0.75)"
+                      strokeWidth="0.35"
+                    />
+                  </>
+                )}
+
+                {aimTipPct && (
+                  <line
+                    x1={selectedPinScreen.x * 100}
+                    y1={selectedPinScreen.y * 100}
+                    x2={aimTipPct.x * 100}
+                    y2={aimTipPct.y * 100}
+                    stroke="rgba(96, 165, 250, 0.85)"
+                    strokeWidth="0.45"
+                    strokeDasharray="1.5 1"
+                  />
+                )}
+              </svg>
+            )}
+
+            {/* Draggable On-Canvas Aim Handle for directional beams/slashes */}
+            {selectedEmitter && aimTipPct && (
+              <button
+                type="button"
+                onPointerDown={(e) => handleAimPointerDown(e, selectedEmitter)}
+                aria-label={`Drag to aim ${selectedEmitter.label}`}
+                title="Drag to aim direction"
+                style={{
+                  left: `${aimTipPct.x * 100}%`,
+                  top: `${aimTipPct.y * 100}%`,
+                }}
+                className={`absolute -translate-x-1/2 -translate-y-1/2 z-20 flex items-center gap-1 rounded-full border transition-transform cursor-grab active:cursor-grabbing ${
+                  aimingEffectId === selectedEmitter.id
+                    ? 'px-2 py-0.5 bg-[#2563EB] border-white text-white scale-105'
+                    : 'w-5 h-5 bg-[#0A0A0C]/90 border-[#60A5FA] text-[#93C5FD] hover:scale-110 justify-center'
+                }`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
+                {aimingEffectId === selectedEmitter.id && (
+                  <span className="text-[10px] font-mono tabular-nums whitespace-nowrap">
+                    {selectedEmitter.rotation}°
+                  </span>
+                )}
+              </button>
+            )}
 
             {/* Before / After Wipe Handle */}
             {compareMode && (
@@ -675,10 +1002,14 @@ export function StageViewport({
                         top: `${pos.y * 100}%`,
                       }}
                       className={`group absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1.5 rounded-full transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F2B705] ${
-                        isDragging ? 'cursor-grabbing z-20' : 'cursor-grab z-10'
+                        isDragging
+                          ? 'cursor-grabbing z-40'
+                          : isSelected
+                            ? 'cursor-grab z-30'
+                            : 'cursor-grab z-10'
                       } ${
                         isSelected
-                          ? 'px-2.5 py-1 bg-[#0A0A0C]/90 border border-[#F2B705] text-[#F4F4F6] shadow-[0_0_0_3px_rgba(242,183,5,0.18)]'
+                          ? 'px-2.5 py-1 bg-[#0A0A0C]/92 border border-[#F2B705] text-[#F4F4F6] shadow-[0_0_0_3px_rgba(242,183,5,0.18)]'
                           : 'p-1.5 bg-[#0A0A0C]/75 hover:bg-[#0A0A0C]/90 border border-white/25 hover:border-white/60 text-[#D4D4DC]'
                       }`}
                     >
@@ -692,40 +1023,50 @@ export function StageViewport({
                   );
                 })}
 
-            {/* Camera Focal Point Reticle */}
+            {/* Camera Focal Point Reticle (supports click & drag) */}
             {showFocalPicker && (
               <div
-                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-30"
                 style={{
-                  left: `${motionSettings.focalX * 100}%`,
-                  top: `${motionSettings.focalY * 100}%`,
+                  left: `${focalScreen.x * 100}%`,
+                  top: `${focalScreen.y * 100}%`,
                 }}
               >
-                <div className="w-9 h-9 rounded-full border border-[#F2B705] flex items-center justify-center bg-[#F2B705]/10">
+                <div className="w-10 h-10 rounded-full border border-[#F2B705] flex items-center justify-center bg-[#F2B705]/12">
                   <div className="w-1.5 h-1.5 rounded-full bg-[#F2B705]" />
                 </div>
-              </div>
-            )}
-
-            {/* Quiet placement hint */}
-            {showPins && !showFocalPicker && !compareMode && motionSettings.effects.length > 0 && (
-              <div className="pointer-events-none absolute bottom-2.5 left-3 px-2.5 py-1 rounded bg-black/65 text-[11px] text-[#D4D4DC]">
-                Drag any pin or click frame to place · Space to play · H to hide pins
+                <span className="block text-center mt-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-[#F2B705] whitespace-nowrap">
+                  Focal &amp; Gravity
+                </span>
               </div>
             )}
           </div>
         )}
+
+        {/* Quiet darkroom mat placement hint (outside the video frame so 9:16 never wraps or covers art) */}
+        {!activeClip &&
+          studioMode === 'browser' &&
+          showPins &&
+          !showFocalPicker &&
+          !compareMode &&
+          motionSettings.effects.length > 0 && (
+            <div className="pointer-events-none absolute bottom-2 left-3 z-20 px-2 py-0.5 rounded bg-black/75 text-[10px] text-[#A1A1AF] whitespace-nowrap">
+              {selectedIsDirectional
+                ? 'Drag pin to move · Drag blue tip to aim · Space to play · H to hide'
+                : 'Drag pin or click frame to place · Space to play · H to hide pins'}
+            </div>
+          )}
 
         {/* Local Render Overlay */}
         {isRenderingLocal && (
           <div className="absolute inset-0 z-30 bg-[#0A0A0C]/85 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center">
             <Loader2 className="w-7 h-7 text-[#F2B705] animate-spin mb-3" aria-hidden="true" />
             <p className="text-sm font-medium text-[#F4F4F6]">
-              Rendering local WebM video ({canvasW}×{canvasH})
+              Rendering local WebM video ({exportDims.width}×{exportDims.height})
               {motionSettings.audioEnabled ? ' with stereo VFX audio' : ''}
             </p>
             <p className="text-xs font-mono tabular-nums text-[#A1A1AF] mt-1">
-              {localRenderProgress}% complete · {motionSettings.durationSec}s at 30 fps
+              {localRenderProgress}% complete · {motionSettings.durationSec}s at {exportFps} fps
             </p>
             <div className="w-60 h-1.5 bg-[#222229] rounded-full overflow-hidden mt-4">
               <div
@@ -760,11 +1101,11 @@ export function StageViewport({
       {/* Live Timeline Transport Controls + Multi-Track Action Timeline */}
       {!activeClip && studioMode === 'browser' && selectedImages.length > 0 && (
         <>
-          <div className="flex items-center gap-3 pb-3 border-b border-[#222229]">
+          <div className="flex items-center gap-3 pb-2.5 border-b border-[#222229] shrink-0">
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={onTogglePlaying}
+                onClick={handlePlayToggleClick}
                 title="Play / Pause (Space)"
                 aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
                 className="w-9 h-9 rounded-md bg-[#18181E] hover:bg-[#23232C] border border-[#2A2A34] flex items-center justify-center text-[#F4F4F6] transition-colors cursor-pointer"
@@ -808,6 +1149,16 @@ export function StageViewport({
                   {isLiveSoundActive ? 'SFX Live' : 'Hear SFX'}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => onCaptureSnapshot(timeRef.current)}
+                title="Download current frame as high-res PNG"
+                aria-label="Save frame as PNG"
+                className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-md bg-[#141419] hover:bg-[#1E1E26] border border-[#24242E] text-xs font-medium text-[#A1A1AF] hover:text-[#F4F4F6] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden md:inline">PNG</span>
+              </button>
             </div>
 
             <input
@@ -833,8 +1184,12 @@ export function StageViewport({
             durationSec={motionSettings.durationSec}
             currentTime={currentTime}
             selectedEffectId={selectedEffectId}
+            beatSyncImpact={Boolean(motionSettings.beatSyncImpact)}
             onSelectEffect={onSelectEffect}
+            onToggleEffectEnabled={onToggleEffectEnabled}
             onUpdateTiming={onUpdateEffectTiming}
+            onAutoStagger={onAutoStaggerEffects}
+            onSyncAll={onSyncAllEffects}
             onScrub={handleScrub}
           />
         </>

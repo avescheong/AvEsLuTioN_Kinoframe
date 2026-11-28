@@ -9,11 +9,13 @@ export interface EffectCatalogItem {
   defaultRotation?: number;
   defaultIntensity?: number;
   defaultGravity?: number;
+  directional?: boolean;
   timelineColors: string;
 }
 
 export const EFFECT_CATEGORIES: Array<{ id: 'all' | EffectCategory; label: string }> = [
   { id: 'all', label: 'All' },
+  { id: 'anime', label: 'Anime & Powers' },
   { id: 'elemental', label: 'Elemental' },
   { id: 'action', label: 'Action' },
   { id: 'optical', label: 'Optical' },
@@ -21,6 +23,87 @@ export const EFFECT_CATEGORIES: Array<{ id: 'all' | EffectCategory; label: strin
 ];
 
 export const EFFECT_CATALOG: EffectCatalogItem[] = [
+  // Anime & Superpowers
+  {
+    type: 'laser-eyes',
+    label: 'Laser Eyes',
+    subtitle: 'Twin crimson heat beams',
+    category: 'anime',
+    defaultScale: 1.05,
+    defaultRotation: 8,
+    defaultIntensity: 92,
+    defaultGravity: 25,
+    directional: true,
+    timelineColors: 'bg-red-500/30 border-red-400/65 text-red-100',
+  },
+  {
+    type: 'kamehameha',
+    label: 'Kamehameha',
+    subtitle: 'Ki orb & plasma wave',
+    category: 'anime',
+    defaultScale: 1.25,
+    defaultRotation: -6,
+    defaultIntensity: 95,
+    defaultGravity: 20,
+    directional: true,
+    timelineColors: 'bg-sky-500/35 border-cyan-300/70 text-cyan-50',
+  },
+  {
+    type: 'summoning-rune',
+    label: 'Summoning Rune',
+    subtitle: 'Rotating magic circle',
+    category: 'anime',
+    defaultScale: 1.25,
+    defaultIntensity: 90,
+    timelineColors: 'bg-violet-500/30 border-amber-300/65 text-amber-100',
+  },
+  {
+    type: 'super-aura',
+    label: 'Super Aura',
+    subtitle: 'Golden ki flame & sparks',
+    category: 'anime',
+    defaultScale: 1.35,
+    defaultIntensity: 92,
+    timelineColors: 'bg-amber-400/30 border-yellow-300/70 text-yellow-50',
+  },
+  {
+    type: 'spirit-bomb',
+    label: 'Spirit Sphere',
+    subtitle: 'Gathering energy orb',
+    category: 'anime',
+    defaultScale: 1.2,
+    defaultIntensity: 92,
+    timelineColors: 'bg-blue-500/30 border-sky-300/65 text-sky-100',
+  },
+  {
+    type: 'sakura-storm',
+    label: 'Sakura Petals',
+    subtitle: 'Anime cherry blossoms',
+    category: 'anime',
+    defaultScale: 1.4,
+    defaultIntensity: 84,
+    directional: true,
+    timelineColors: 'bg-pink-400/25 border-pink-300/60 text-pink-100',
+  },
+  {
+    type: 'anime-glint',
+    label: 'Eye Glint',
+    subtitle: 'Sharp protagonist flash',
+    category: 'anime',
+    defaultScale: 0.85,
+    defaultIntensity: 95,
+    timelineColors: 'bg-cyan-300/25 border-white/60 text-white',
+  },
+  {
+    type: 'impact-frame',
+    label: 'Impact Burst',
+    subtitle: 'Anime hit shock spikes',
+    category: 'anime',
+    defaultScale: 1.3,
+    defaultIntensity: 94,
+    timelineColors: 'bg-rose-500/30 border-amber-300/65 text-rose-50',
+  },
+
   // Elemental
   {
     type: 'thunder',
@@ -73,6 +156,7 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     subtitle: 'High-speed sword arc',
     category: 'action',
     defaultRotation: -22,
+    directional: true,
     timelineColors: 'bg-yellow-500/30 border-yellow-300/60 text-yellow-100',
   },
   {
@@ -80,6 +164,7 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     label: 'Wind Gust',
     subtitle: 'Slipstream air streaks',
     category: 'action',
+    directional: true,
     timelineColors: 'bg-emerald-400/25 border-emerald-300/55 text-emerald-100',
   },
   {
@@ -100,6 +185,7 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     category: 'optical',
     defaultScale: 1.2,
     defaultIntensity: 88,
+    directional: true,
     timelineColors: 'bg-sky-400/25 border-sky-300/60 text-sky-100',
   },
   {
@@ -109,6 +195,7 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     category: 'optical',
     defaultScale: 1.35,
     defaultIntensity: 82,
+    directional: true,
     timelineColors: 'bg-amber-300/25 border-amber-200/60 text-amber-100',
   },
   {
@@ -119,6 +206,7 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     defaultScale: 1.15,
     defaultRotation: -18,
     defaultIntensity: 92,
+    directional: true,
     timelineColors: 'bg-cyan-500/30 border-cyan-300/65 text-cyan-100',
   },
   {
@@ -137,6 +225,7 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     category: 'optical',
     defaultScale: 1.45,
     defaultIntensity: 76,
+    directional: true,
     timelineColors: 'bg-orange-400/25 border-rose-400/55 text-orange-100',
   },
 
@@ -175,6 +264,7 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     category: 'glitch',
     defaultScale: 1.35,
     defaultIntensity: 86,
+    directional: true,
     timelineColors: 'bg-red-500/30 border-amber-400/60 text-amber-100',
   },
 ];

@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
-import { Check, Image as ImageIcon, Plus, Trash2 } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Image as ImageIcon, Plus, Trash2 } from 'lucide-react';
 import type { SourceImage } from '../types';
 
 interface MediaBinProps {
   images: SourceImage[];
   onUploadFiles: (files: FileList) => void;
   onToggleSelect: (id: string) => void;
+  onReorderImage: (id: string, direction: 'left' | 'right') => void;
   onRemoveImage: (id: string) => void;
 }
 
@@ -14,6 +15,7 @@ export function MediaBin({
   images,
   onUploadFiles,
   onToggleSelect,
+  onReorderImage,
   onRemoveImage,
 }: MediaBinProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -29,18 +31,20 @@ export function MediaBin({
   };
 
   return (
-    <section aria-label="Source images" className="pt-4">
-      <div className="flex items-center justify-between gap-4 mb-3">
-        <div className="flex items-center gap-2 text-xs text-[#8E8E9B]">
-          <span className="font-medium text-[#D4D4DC]">Source Filmstrip</span>
+    <section aria-label="Source images" className="pt-3.5 shrink-0">
+      <div className="flex items-center justify-between gap-4 mb-2.5">
+        <div className="flex items-center gap-2 text-xs text-[#8E8E9B] min-w-0">
+          <span className="font-medium text-[#D4D4DC] whitespace-nowrap">Source Filmstrip</span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">
+          <span className="font-mono tabular-nums whitespace-nowrap">
             {selectedCount} of {images.length} selected
           </span>
           <span className="hidden sm:inline" aria-hidden="true">
             ·
           </span>
-          <span className="hidden sm:inline">Click thumbnails to include up to 6 frames</span>
+          <span className="hidden sm:inline truncate">
+            Click frames to sequence up to 6 images
+          </span>
         </div>
 
         <button
@@ -64,6 +68,7 @@ export function MediaBin({
       <div className="flex items-center gap-3 overflow-x-auto pb-1">
         {images.map((img, index) => {
           const isBroken = Boolean(brokenIds[img.id]);
+          const frameNum = String(index + 1).padStart(2, '0');
           return (
             <div
               key={img.id}
@@ -95,7 +100,7 @@ export function MediaBin({
                   )}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
                   <span className="absolute left-2 bottom-1.5 text-[11px] font-mono tabular-nums text-[#E4E4EC]">
-                    0{index + 1}
+                    {frameNum}
                   </span>
                   {img.selected && (
                     <span
@@ -112,14 +117,37 @@ export function MediaBin({
               </button>
 
               {images.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => onRemoveImage(img.id)}
-                  aria-label={`Remove ${img.name}`}
-                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 absolute left-1.5 top-1.5 w-6 h-6 rounded bg-black/75 text-[#D4D4DC] hover:text-red-400 flex items-center justify-center transition-opacity cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" aria-hidden="true" />
-                </button>
+                <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 absolute left-1.5 top-1.5 flex items-center gap-1 transition-opacity">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => onReorderImage(img.id, 'left')}
+                    aria-label={`Move ${img.name} earlier`}
+                    title="Move earlier"
+                    className="w-5 h-5 rounded bg-black/80 text-[#D4D4DC] hover:text-[#F2B705] disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index === images.length - 1}
+                    onClick={() => onReorderImage(img.id, 'right')}
+                    aria-label={`Move ${img.name} later`}
+                    title="Move later"
+                    className="w-5 h-5 rounded bg-black/80 text-[#D4D4DC] hover:text-[#F2B705] disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveImage(img.id)}
+                    aria-label={`Remove ${img.name}`}
+                    title="Remove frame"
+                    className="w-5 h-5 rounded bg-black/80 text-[#D4D4DC] hover:text-red-400 flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
               )}
             </div>
           );
