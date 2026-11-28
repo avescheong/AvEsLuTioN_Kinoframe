@@ -1,4 +1,4 @@
-import type { AspectRatio, ColorGradePreset, EffectEmitter, MotionSettings } from '../types';
+import type { AspectRatio, ColorGradePreset, EffectEmitter, MotionEase, MotionSettings } from '../types';
 import { getEmitterEnvelope, ProceduralSoundEngine } from './soundEngine';
 
 export function getCanvasDimensions(aspectRatio: AspectRatio): { width: number; height: number } {
@@ -7,8 +7,19 @@ export function getCanvasDimensions(aspectRatio: AspectRatio): { width: number; 
     : { width: 720, height: 1280 };
 }
 
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+export function applyMotionEase(rawT: number, ease: MotionEase = 'ease-in-out'): number {
+  const t = Math.min(1, Math.max(0, rawT));
+  switch (ease) {
+    case 'linear':
+      return t;
+    case 'ease-in':
+      return t * t * t;
+    case 'ease-out':
+      return 1 - Math.pow(1 - t, 3);
+    case 'ease-in-out':
+    default:
+      return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
 }
 
 function mulberry32(seed: number): () => number {
@@ -46,7 +57,7 @@ export function computeCameraTransform(
   settings: MotionSettings
 ): CameraTransform {
   const intensity = settings.motionIntensity / 100;
-  const eased = easeInOutCubic(Math.min(1, Math.max(0, progress)));
+  const eased = applyMotionEase(progress, settings.motionEase ?? 'ease-in-out');
 
   let zoom = 1.06 + intensity * 0.08;
   let offsetX = 0;
@@ -82,7 +93,7 @@ export function computeCameraTransform(
       break;
     }
     case 'orbit': {
-      const angle = progress * Math.PI * 2;
+      const angle = eased * Math.PI * 2;
       zoom = 1.1 + (0.04 + 0.03 * Math.sin(angle)) * intensity;
       offsetX = Math.sin(angle) * w * 0.035 * intensity;
       offsetY = Math.cos(angle * 2) * h * 0.02 * intensity;
@@ -838,6 +849,741 @@ function renderSmokeEmitter(
   ctx.restore();
 }
 
+function drawRegularPolygon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  sides: number,
+  rot = 0
+) {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rot + (i / sides) * Math.PI * 2;
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+// AE-Style: Anamorphic Optical Lens Flare
+function renderLensFlareEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const shimmer = 0.86 + 0.14 * Math.sin(timeSec * 3.4 + seed);
+
+  // Soft wide optical halo
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 1.45);
+  halo.addColorStop(0, `rgba(255, 255, 255, ${0.85 * intensity * shimmer})`);
+  halo.addColorStop(0.18, `rgba(186, 230, 253, ${0.48 * intensity})`);
+  halo.addColorStop(0.5, `rgba(56, 189, 248, ${0.18 * intensity})`);
+  halo.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 1.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Horizontal anamorphic streak (signature cinema flare)
+  const streakW = radius * (3.1 + 0.35 * Math.sin(timeSec * 2.1 + seed));
+  const streakH = Math.max(4, radius * 0.085);
+  const streakGrad = ctx.createLinearGradient(-streakW, 0, streakW, 0);
+  streakGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
+  streakGrad.addColorStop(0.28, `rgba(56, 189, 248, ${0.38 * intensity})`);
+  streakGrad.addColorStop(0.5, `rgba(240, 249, 255, ${0.95 * intensity * shimmer})`);
+  streakGrad.addColorStop(0.72, `rgba(56, 189, 248, ${0.38 * intensity})`);
+  streakGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  ctx.fillStyle = streakGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, streakW, streakH, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Thin crisp white core line inside streak
+  ctx.fillStyle = `rgba(255, 255, 255, ${0.75 * intensity * shimmer})`;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, streakW * 0.62, Math.max(1.5, streakH * 0.28), 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 6-point rotating starburst spikes
+  const spikeRot = timeSec * 0.16 + (seed % 10);
+  for (let i = 0; i < 6; i++) {
+    const a = spikeRot + (i / 6) * Math.PI;
+    const len = radius * (0.7 + (i % 2) * 0.38) * shimmer;
+    ctx.save();
+    ctx.rotate(a);
+    const sGrad = ctx.createLinearGradient(-len, 0, len, 0);
+    sGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    sGrad.addColorStop(0.5, `rgba(255, 252, 240, ${0.55 * intensity})`);
+    sGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.strokeStyle = sGrad;
+    ctx.lineWidth = i % 2 === 0 ? 2.2 : 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-len, 0);
+    ctx.lineTo(len, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Optical aperture ghosts along the flare axis (or pulled toward focal point)
+  const defaultAxisX = -radius * 1.75;
+  const defaultAxisY = radius * 0.65;
+  const axisX =
+    pull.strength > 0.02
+      ? defaultAxisX + (pull.x - defaultAxisX) * pull.strength
+      : defaultAxisX;
+  const axisY =
+    pull.strength > 0.02
+      ? defaultAxisY + (pull.y - defaultAxisY) * pull.strength
+      : defaultAxisY;
+
+  const ghosts = [
+    { t: 0.32, r: 0.18, color: 'rgba(56, 189, 248,', hex: true },
+    { t: 0.56, r: 0.28, color: 'rgba(168, 85, 247,', hex: true },
+    { t: 0.78, r: 0.14, color: 'rgba(251, 191, 36,', hex: false },
+    { t: 1.04, r: 0.36, color: 'rgba(34, 211, 238,', hex: true },
+    { t: -0.45, r: 0.22, color: 'rgba(251, 113, 133,', hex: true },
+  ];
+
+  for (let i = 0; i < ghosts.length; i++) {
+    const g = ghosts[i];
+    const gx = axisX * g.t + Math.sin(timeSec * 1.4 + i) * 4;
+    const gy = axisY * g.t + Math.cos(timeSec * 1.1 + i) * 4;
+    const gr = radius * g.r;
+    const alpha = (0.24 + 0.08 * Math.sin(timeSec * 2 + i)) * intensity;
+    ctx.fillStyle = `${g.color} ${alpha})`;
+    ctx.strokeStyle = `${g.color} ${alpha * 1.45})`;
+    ctx.lineWidth = 1.4;
+    if (g.hex) {
+      drawRegularPolygon(ctx, gx, gy, gr, 6, Math.PI / 6);
+    } else {
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: CC Light Rays / Volumetric God Rays
+function renderGodRaysEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.9);
+  coreGrad.addColorStop(0, `rgba(255, 250, 230, ${0.65 * intensity})`);
+  coreGrad.addColorStop(0.4, `rgba(253, 224, 71, ${0.22 * intensity})`);
+  coreGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+  ctx.fillStyle = coreGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  const rayCount = 14;
+  const focalDist = Math.hypot(pull.x, pull.y);
+  const focalAngle = Math.atan2(pull.y, pull.x);
+
+  for (let i = 0; i < rayCount; i++) {
+    const r = mulberry32((seed + 5200 + i * 61) >>> 0);
+    const baseAngle = (i / rayCount) * Math.PI * 2 + timeSec * (0.06 + r() * 0.05) * (i % 2 === 0 ? 1 : -1);
+    let angle = baseAngle;
+    if (pull.strength > 0.01 && focalDist > 12) {
+      const diff = Math.atan2(Math.sin(focalAngle - baseAngle), Math.cos(focalAngle - baseAngle));
+      angle = baseAngle + diff * pull.strength * 0.72;
+    }
+
+    const shimmer = 0.45 + 0.55 * Math.pow(0.5 + 0.5 * Math.sin(timeSec * (1.4 + r() * 1.8) + i * 2.1), 1.5);
+    const rayLen = radius * (1.6 + r() * 1.55);
+    const spread = 0.055 + r() * 0.08;
+
+    ctx.save();
+    ctx.rotate(angle);
+    const grad = ctx.createLinearGradient(0, 0, rayLen, 0);
+    grad.addColorStop(0, `rgba(255, 250, 224, ${0.34 * shimmer * intensity})`);
+    grad.addColorStop(0.5, `rgba(254, 240, 138, ${0.14 * shimmer * intensity})`);
+    grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, -radius * 0.03);
+    ctx.lineTo(rayLen, -Math.sin(spread) * rayLen);
+    ctx.lineTo(rayLen, Math.sin(spread) * rayLen);
+    ctx.lineTo(0, radius * 0.03);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Illuminated dust motes floating inside light shafts
+  for (let i = 0; i < 20; i++) {
+    const r = mulberry32((seed + 5600 + i * 37) >>> 0);
+    const life = (timeSec * (0.22 + r() * 0.24) + r()) % 1;
+    const ang = r() * Math.PI * 2;
+    const dist = radius * (0.25 + life * 1.45);
+    const pt = pullTowardFocal(
+      Math.cos(ang) * dist + Math.sin(timeSec * 1.8 + i) * 12,
+      Math.sin(ang) * dist + Math.cos(timeSec * 1.5 + i) * 12,
+      life * 0.85,
+      pull
+    );
+    const alpha = Math.sin(life * Math.PI) * 0.72 * intensity;
+    ctx.fillStyle = `rgba(255, 251, 235, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 1.4 + r() * 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: Video Copilot Saber Glow (Turbulent Plasma Energy Beam)
+function renderSaberBeamEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const halfLen = radius * 1.55;
+  const startPt = { x: -halfLen, y: 0 };
+  const endPt = pullTowardFocal(halfLen, 0, 0.82, pull);
+  const dx = endPt.x - startPt.x;
+  const dy = endPt.y - startPt.y;
+  const beamLen = Math.max(20, Math.hypot(dx, dy));
+  const beamAngle = Math.atan2(dy, dx);
+  const midX = (startPt.x + endPt.x) * 0.5;
+  const midY = (startPt.y + endPt.y) * 0.5;
+  const flicker = 0.86 + 0.14 * Math.sin(timeSec * 31.7 + seed);
+
+  ctx.save();
+  ctx.translate(midX, midY);
+  ctx.rotate(beamAngle);
+
+  // Outer wide plasma bloom
+  const bloom = ctx.createLinearGradient(0, -radius * 0.42, 0, radius * 0.42);
+  bloom.addColorStop(0, 'rgba(6, 182, 212, 0)');
+  bloom.addColorStop(0.5, `rgba(34, 211, 238, ${0.42 * intensity * flicker})`);
+  bloom.addColorStop(1, 'rgba(6, 182, 212, 0)');
+  ctx.fillStyle = bloom;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, beamLen * 0.56, radius * 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Turbulent plasma flame wisps clinging to the saber edge
+  const segments = 24;
+  for (let layer = 0; layer < 3; layer++) {
+    ctx.beginPath();
+    for (let s = 0; s <= segments; s++) {
+      const frac = s / segments;
+      const bx = (frac - 0.5) * beamLen;
+      const taper = Math.sin(frac * Math.PI);
+      const wave =
+        Math.sin(frac * 14 - timeSec * (11 + layer * 4) + seed + layer * 2.1) *
+        radius *
+        (0.08 + layer * 0.035) *
+        taper;
+      const wave2 = Math.cos(frac * 23 + timeSec * 16 + layer) * radius * 0.03 * taper;
+      const by = wave + wave2;
+      if (s === 0) ctx.moveTo(bx, by);
+      else ctx.lineTo(bx, by);
+    }
+    ctx.strokeStyle =
+      layer === 0
+        ? `rgba(14, 165, 233, ${0.65 * intensity})`
+        : layer === 1
+          ? `rgba(103, 232, 249, ${0.78 * intensity})`
+          : `rgba(224, 242, 254, ${0.58 * intensity})`;
+    ctx.shadowColor = 'rgba(34, 211, 238, 0.95)';
+    ctx.shadowBlur = 18 - layer * 4;
+    ctx.lineWidth = (11 - layer * 3) * (0.75 + 0.25 * intensity);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  // Molten white core blade
+  ctx.shadowColor = 'rgba(186, 230, 253, 0.95)';
+  ctx.shadowBlur = 10;
+  ctx.strokeStyle = `rgba(255, 255, 255, ${0.98 * intensity * flicker})`;
+  ctx.lineWidth = Math.max(2.5, radius * 0.045);
+  ctx.beginPath();
+  ctx.moveTo(-beamLen * 0.48, 0);
+  ctx.lineTo(beamLen * 0.48, 0);
+  ctx.stroke();
+
+  // Hot sputtering plasma sparks along the beam
+  for (let i = 0; i < 18; i++) {
+    const r = mulberry32((seed + 6100 + i * 47) >>> 0);
+    const life = (timeSec * (1.3 + r() * 1.1) + r()) % 1;
+    const sx = (r() - 0.5) * beamLen * 0.92 + (life - 0.5) * 26;
+    const dir = i % 2 === 0 ? 1 : -1;
+    const sy = dir * life * radius * (0.28 + r() * 0.38);
+    const alpha = Math.sin(life * Math.PI) * 0.9 * intensity;
+    ctx.fillStyle = `rgba(207, 250, 254, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 1.4 + r() * 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+// AE-Style: Kinetic Shockwave / Displacement Ring
+function renderShockwaveEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const waveCount = 2;
+  for (let w = 0; w < waveCount; w++) {
+    const phase = (timeSec * 0.85 + w * 0.5 + (seed % 100) / 100) % 1;
+    const eased = 1 - Math.pow(1 - phase, 2.6);
+    const ringR = radius * (0.14 + eased * 1.65);
+    const fade = Math.pow(1 - phase, 1.25) * intensity;
+    const center = pullTowardFocal(0, 0, phase * 0.55, pull);
+
+    if (fade <= 0.01) continue;
+
+    // Chromatic cyan outer pressure halo
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, ringR + 5, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(56, 189, 248, ${0.42 * fade})`;
+    ctx.lineWidth = Math.max(2, (16 - phase * 11) * (0.7 + 0.3 * intensity));
+    ctx.stroke();
+
+    // Chromatic violet/indigo inner refractive fringe
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, Math.max(2, ringR - 5), 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(167, 139, 250, ${0.46 * fade})`;
+    ctx.lineWidth = Math.max(1.5, (10 - phase * 7) * (0.7 + 0.3 * intensity));
+    ctx.stroke();
+
+    // Bright crisp white concussion crest
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.88 * fade})`;
+    ctx.shadowColor = 'rgba(129, 140, 248, 0.9)';
+    ctx.shadowBlur = 14;
+    ctx.lineWidth = Math.max(1.2, 4.5 * (1 - phase * 0.7));
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Brief epicenter flash at wave birth
+    if (phase < 0.24) {
+      const burstAlpha = Math.sin((phase / 0.24) * Math.PI) * 0.55 * intensity;
+      const flash = ctx.createRadialGradient(center.x, center.y, 0, center.x, center.y, radius * 0.65);
+      flash.addColorStop(0, `rgba(255, 255, 255, ${burstAlpha})`);
+      flash.addColorStop(0.5, `rgba(129, 140, 248, ${burstAlpha * 0.55})`);
+      flash.addColorStop(1, 'rgba(129, 140, 248, 0)');
+      ctx.fillStyle = flash;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, radius * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Radial debris velocity streaks
+  for (let i = 0; i < 20; i++) {
+    const r = mulberry32((seed + 6700 + i * 59) >>> 0);
+    const phase = (timeSec * 0.85 + r() * 0.5) % 1;
+    const ang = (i / 20) * Math.PI * 2 + (r() - 0.5) * 0.25;
+    const dist = radius * (0.2 + phase * 1.55);
+    const len = radius * 0.22 * (1 - phase * 0.5);
+    const head = pullTowardFocal(Math.cos(ang) * dist, Math.sin(ang) * dist, phase * 0.85, pull);
+    const tail = pullTowardFocal(
+      Math.cos(ang) * Math.max(0, dist - len),
+      Math.sin(ang) * Math.max(0, dist - len),
+      Math.max(0, phase - 0.1) * 0.85,
+      pull
+    );
+    const alpha = Math.sin(phase * Math.PI) * 0.65 * intensity;
+    ctx.strokeStyle = i % 2 === 0 ? `rgba(199, 210, 254, ${alpha})` : `rgba(125, 211, 252, ${alpha})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(head.x, head.y);
+    ctx.lineTo(tail.x, tail.y);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: Chromatic RGB Glitch & Scanline Signal Disruption
+function renderRgbGlitchEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const bucket = Math.floor(timeSec * 16);
+  const rand = mulberry32((bucket * 7919 + seed) >>> 0);
+  const burstGate = Math.sin(timeSec * 5.2 + seed) > -0.35 ? 1 : 0.35;
+  const eff = intensity * burstGate;
+
+  // Displaced RGB chromatic split slices
+  const sliceCount = 12 + Math.floor(rand() * 8);
+  for (let i = 0; i < sliceCount; i++) {
+    const rawX = (rand() - 0.5) * radius * 2.2;
+    const rawY = (rand() - 0.5) * radius * 1.9;
+    const pt = pullTowardFocal(rawX, rawY, 0.55 * rand(), pull);
+    const sliceW = radius * (0.35 + rand() * 1.35);
+    const sliceH = Math.max(2, radius * (0.015 + rand() * 0.065));
+    const split = (8 + rand() * 22) * eff;
+    const alpha = (0.22 + rand() * 0.44) * eff;
+
+    // Red / Magenta channel offset left
+    ctx.fillStyle = `rgba(244, 63, 94, ${alpha})`;
+    ctx.fillRect(pt.x - sliceW * 0.5 - split, pt.y - sliceH * 0.5, sliceW, sliceH);
+
+    // Cyan channel offset right
+    ctx.fillStyle = `rgba(34, 211, 238, ${alpha})`;
+    ctx.fillRect(pt.x - sliceW * 0.5 + split, pt.y - sliceH * 0.5, sliceW, sliceH);
+
+    // Crisp white signal core
+    if (rand() > 0.55) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.65})`;
+      ctx.fillRect(pt.x - sliceW * 0.35, pt.y - sliceH * 0.25, sliceW * 0.7, Math.max(1.5, sliceH * 0.45));
+    }
+  }
+
+  // Subtle horizontal CRT scanline grid inside effect field
+  ctx.fillStyle = `rgba(192, 132, 252, ${0.12 * eff})`;
+  const step = Math.max(5, Math.round(radius * 0.055));
+  for (let y = -radius * 1.1; y <= radius * 1.1; y += step) {
+    if (((Math.floor(y) + bucket) & 3) === 0) {
+      ctx.fillRect(-radius * 1.5, y, radius * 3.0, 1.5);
+    }
+  }
+
+  // Digital glitch pixel blocks
+  for (let i = 0; i < 10; i++) {
+    const rawX = (rand() - 0.5) * radius * 2.1;
+    const rawY = (rand() - 0.5) * radius * 1.8;
+    const pt = pullTowardFocal(rawX, rawY, 0.7, pull);
+    const bw = 6 + rand() * 26;
+    const bh = 3 + rand() * 10;
+    ctx.fillStyle =
+      i % 3 === 0
+        ? `rgba(232, 121, 249, ${0.55 * eff})`
+        : i % 3 === 1
+          ? `rgba(56, 189, 248, ${0.55 * eff})`
+          : `rgba(255, 255, 255, ${0.42 * eff})`;
+    ctx.fillRect(pt.x, pt.y, bw, bh);
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: Camera Lens Optical Bokeh
+function renderBokehEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const palette = [
+    'rgba(253, 224, 71,',
+    'rgba(251, 146, 60,',
+    'rgba(251, 113, 133,',
+    'rgba(103, 232, 249,',
+    'rgba(255, 250, 240,',
+  ];
+
+  const orbCount = 18;
+  for (let i = 0; i < orbCount; i++) {
+    const r = mulberry32((seed + 7400 + i * 67) >>> 0);
+    const life = (timeSec * (0.14 + r() * 0.16) + r()) % 1;
+    const baseAngle = r() * Math.PI * 2;
+    const dist = radius * (0.15 + r() * 1.35);
+    const driftX = Math.cos(baseAngle) * dist + Math.sin(timeSec * (0.6 + r() * 0.7) + i) * radius * 0.18;
+    const driftY = Math.sin(baseAngle) * dist - (life - 0.5) * radius * 0.55;
+    const pt = pullTowardFocal(driftX, driftY, life * 0.85, pull);
+
+    const orbR = radius * (0.1 + r() * 0.24);
+    const alpha = Math.sin(life * Math.PI) * (0.28 + r() * 0.26) * intensity;
+    const color = palette[i % palette.length];
+    if (alpha <= 0.01) continue;
+
+    // Aperture-accurate bokeh disc (soft translucent center + slightly brighter edge rim)
+    const grad = ctx.createRadialGradient(pt.x, pt.y, orbR * 0.1, pt.x, pt.y, orbR);
+    grad.addColorStop(0, `${color} ${alpha * 0.45})`);
+    grad.addColorStop(0.76, `${color} ${alpha * 0.65})`);
+    grad.addColorStop(0.92, `${color} ${alpha * 0.95})`);
+    grad.addColorStop(1, `${color} 0)`);
+
+    ctx.fillStyle = grad;
+    if (i % 3 === 0) {
+      drawRegularPolygon(ctx, pt.x, pt.y, orbR, 6, i * 0.4);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, orbR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: 35mm Organic Film Light Leak / Burn
+function renderLightLeakEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const wave = 0.65 + 0.35 * Math.sin(timeSec * 1.45 + seed);
+  const lobes = [
+    { ox: -0.45, oy: -0.15, r: 1.55, c0: 'rgba(255, 226, 130,', c1: 'rgba(249, 115, 22,' },
+    { ox: 0.38, oy: 0.12, r: 1.4, c0: 'rgba(251, 113, 133,', c1: 'rgba(225, 29, 72,' },
+    { ox: 0.05, oy: -0.22, r: 1.1, c0: 'rgba(254, 240, 138,', c1: 'rgba(234, 88, 12,' },
+  ];
+
+  for (let i = 0; i < lobes.length; i++) {
+    const l = lobes[i];
+    const driftX = l.ox * radius + Math.sin(timeSec * (0.9 + i * 0.35) + seed + i) * radius * 0.38;
+    const driftY = l.oy * radius + Math.cos(timeSec * (0.75 + i * 0.25) + i) * radius * 0.28;
+    const pt = pullTowardFocal(driftX, driftY, 0.45, pull);
+    const lr = radius * l.r * (0.9 + 0.15 * Math.sin(timeSec * 1.8 + i * 1.7));
+    const alpha = (0.34 - i * 0.05) * intensity * wave;
+
+    const grad = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, lr);
+    grad.addColorStop(0, `${l.c0} ${alpha})`);
+    grad.addColorStop(0.5, `${l.c1} ${alpha * 0.65})`);
+    grad.addColorStop(1, `${l.c1} 0)`);
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(pt.x, pt.y, lr * 1.2, lr * 0.82, Math.sin(timeSec * 0.5 + i) * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: Molten Spark Portal Ring (Dr. Strange / Saber Vortex)
+function renderCyberPortalEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const ringR = radius * 0.88;
+  const spin = timeSec * 3.4;
+
+  // Inner warm dimensional glow halo
+  const ringGlow = ctx.createRadialGradient(0, 0, ringR * 0.55, 0, 0, ringR * 1.38);
+  ringGlow.addColorStop(0, 'rgba(249, 115, 22, 0)');
+  ringGlow.addColorStop(0.62, `rgba(251, 146, 60, ${0.38 * intensity})`);
+  ringGlow.addColorStop(0.76, `rgba(254, 240, 138, ${0.42 * intensity})`);
+  ringGlow.addColorStop(1, 'rgba(234, 88, 12, 0)');
+  ctx.fillStyle = ringGlow;
+  ctx.beginPath();
+  ctx.arc(0, 0, ringR * 1.38, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Spinning molten ember arcs forming the ring perimeter
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++) {
+    const startA = spin * (i % 2 === 0 ? 1 : 0.72) + (i / 6) * Math.PI * 2;
+    const span = Math.PI * (0.45 + 0.18 * Math.sin(timeSec * 4 + i));
+    const rr = ringR + Math.sin(timeSec * 7 + i * 2) * radius * 0.04;
+    ctx.beginPath();
+    ctx.arc(0, 0, rr, startA, startA + span);
+    ctx.strokeStyle =
+      i % 2 === 0
+        ? `rgba(251, 146, 60, ${0.72 * intensity})`
+        : `rgba(255, 244, 196, ${0.86 * intensity})`;
+    ctx.shadowColor = 'rgba(249, 115, 22, 0.95)';
+    ctx.shadowBlur = 12;
+    ctx.lineWidth = i % 2 === 0 ? 4.5 : 2.2;
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+
+  // 46 tangential hot welding sparks shooting off the spinning rim
+  for (let i = 0; i < 46; i++) {
+    const r = mulberry32((seed + 8200 + i * 43) >>> 0);
+    const life = (timeSec * (1.25 + r() * 1.15) + r()) % 1;
+    const spawnAngle = r() * Math.PI * 2 + spin * 0.4;
+    const tangentAngle = spawnAngle + Math.PI * 0.5 + (r() - 0.5) * 0.25;
+    const ejectSpeed = radius * (0.65 + r() * 0.95);
+
+    const baseX = Math.cos(spawnAngle) * ringR;
+    const baseY = Math.sin(spawnAngle) * ringR;
+    const rawHeadX = baseX + Math.cos(tangentAngle) * ejectSpeed * life;
+    const rawHeadY = baseY + Math.sin(tangentAngle) * ejectSpeed * life + life * life * radius * 0.35;
+    const prevLife = Math.max(0, life - 0.1);
+    const rawTailX = baseX + Math.cos(tangentAngle) * ejectSpeed * prevLife;
+    const rawTailY = baseY + Math.sin(tangentAngle) * ejectSpeed * prevLife + prevLife * prevLife * radius * 0.35;
+
+    const head = pullTowardFocal(rawHeadX, rawHeadY, life * life * 0.95, pull);
+    const tail = pullTowardFocal(rawTailX, rawTailY, prevLife * prevLife * 0.95, pull);
+    const alpha = Math.sin(life * Math.PI) * 0.95 * intensity;
+
+    ctx.strokeStyle = r() > 0.45 ? `rgba(254, 240, 138, ${alpha})` : `rgba(251, 146, 60, ${alpha})`;
+    ctx.lineWidth = 1.4 + r() * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(head.x, head.y);
+    ctx.lineTo(tail.x, tail.y);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: Radial Anime / Manga Speed Lines
+function renderSpeedLinesEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  const bucket = Math.floor(timeSec * 18);
+  const center = pullTowardFocal(0, 0, 0.85, pull);
+  const lineCount = 42;
+
+  for (let i = 0; i < lineCount; i++) {
+    const r = mulberry32((seed + 9100 + i * 73 + (bucket % 7) * 19) >>> 0);
+    const angle = (i / lineCount) * Math.PI * 2 + (r() - 0.5) * 0.08;
+    const innerR = radius * (0.48 + r() * 0.42);
+    const outerR = radius * (1.85 + r() * 1.25);
+    const thickness = 0.008 + r() * 0.018;
+    const alpha = (0.3 + r() * 0.55) * intensity;
+
+    const x1 = center.x + Math.cos(angle) * innerR;
+    const y1 = center.y + Math.sin(angle) * innerR;
+    const x2 = center.x + Math.cos(angle - thickness) * outerR;
+    const y2 = center.y + Math.sin(angle - thickness) * outerR;
+    const x3 = center.x + Math.cos(angle + thickness) * outerR;
+    const y3 = center.y + Math.sin(angle + thickness) * outerR;
+
+    const grad = ctx.createLinearGradient(x1, y1, (x2 + x3) * 0.5, (y2 + y3) * 0.5);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    grad.addColorStop(0.35, `rgba(244, 244, 248, ${alpha * 0.7})`);
+    grad.addColorStop(1, `rgba(255, 255, 255, ${alpha})`);
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(x3, y3);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+// AE-Style: CC Particle World Diagonal Ember Rain
+function renderRainSparksEmitter(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  timeSec: number,
+  intensity: number,
+  seed: number,
+  pull: FocalPull
+) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  ctx.lineCap = 'round';
+
+  const sparkCount = 46;
+  for (let i = 0; i < sparkCount; i++) {
+    const r = mulberry32((seed + 9800 + i * 53) >>> 0);
+    const speed = 0.75 + r() * 0.95;
+    const life = (timeSec * speed + r()) % 1;
+    const prevLife = Math.max(0, life - 0.08);
+
+    const startX = (r() - 0.5) * radius * 2.6 - radius * 0.35;
+    const startY = -radius * (0.9 + r() * 0.65);
+    const travelX = radius * (0.9 + r() * 0.65);
+    const travelY = radius * (2.1 + r() * 0.85);
+    const sway = Math.sin(timeSec * 4.2 + i * 1.7) * radius * 0.08;
+
+    const rawHeadX = startX + travelX * life + sway * life;
+    const rawHeadY = startY + travelY * life;
+    const rawTailX = startX + travelX * prevLife + sway * prevLife;
+    const rawTailY = startY + travelY * prevLife;
+
+    const head = pullTowardFocal(rawHeadX, rawHeadY, life * life * 0.95, pull);
+    const tail = pullTowardFocal(rawTailX, rawTailY, prevLife * prevLife * 0.95, pull);
+    const alpha = Math.sin(life * Math.PI) * 0.95 * intensity;
+
+    const grad = ctx.createLinearGradient(tail.x, tail.y, head.x, head.y);
+    grad.addColorStop(0, 'rgba(239, 68, 68, 0)');
+    grad.addColorStop(0.55, `rgba(249, 115, 22, ${alpha * 0.85})`);
+    grad.addColorStop(1, `rgba(255, 250, 210, ${alpha})`);
+
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 1.6 + r() * 2.4;
+    ctx.beginPath();
+    ctx.moveTo(tail.x, tail.y);
+    ctx.lineTo(head.x, head.y);
+    ctx.stroke();
+
+    // Glowing molten tip
+    ctx.fillStyle = `rgba(255, 252, 230, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, 1.2 + r() * 1.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 function renderEffectEmitter(
   ctx: CanvasRenderingContext2D,
   emitter: EffectEmitter,
@@ -904,7 +1650,110 @@ function renderEffectEmitter(
     case 'smoke':
       renderSmokeEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
       break;
+    case 'lens-flare':
+      renderLensFlareEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'god-rays':
+      renderGodRaysEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'saber-beam':
+      renderSaberBeamEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'shockwave':
+      renderShockwaveEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'rgb-glitch':
+      renderRgbGlitchEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'bokeh':
+      renderBokehEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'light-leak':
+      renderLightLeakEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'cyber-portal':
+      renderCyberPortalEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'speed-lines':
+      renderSpeedLinesEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
+    case 'rain-sparks':
+      renderRainSparksEmitter(ctx, baseRadius, timeSec, intensity, seed, pull);
+      break;
   }
+
+  ctx.restore();
+}
+
+const BRAND_LOGO_URL = '/assets/aistudio/aveslution-logo-cobalt_dd8bafcc.svg';
+let cachedBrandLogo: HTMLImageElement | null = null;
+let brandLogoLoaded = false;
+
+function getBrandLogoImage(): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  if (!cachedBrandLogo) {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      brandLogoLoaded = true;
+    };
+    img.src = BRAND_LOGO_URL;
+    cachedBrandLogo = img;
+  }
+  return brandLogoLoaded ? cachedBrandLogo : null;
+}
+
+function drawBrandWatermark(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  const unit = Math.min(w, h);
+  const pad = Math.round(unit * 0.032);
+  const iconSize = Math.max(24, Math.round(unit * 0.044));
+  const fontSize = Math.max(13, Math.round(unit * 0.022));
+  const gap = Math.round(iconSize * 0.32);
+
+  ctx.save();
+  ctx.font = `600 ${fontSize}px "Outfit", "Plus Jakarta Sans", sans-serif`;
+  const brandPrefix = 'AvESLuTion ';
+  const brandSuffix = 'Kinoframe';
+  const prefixW = ctx.measureText(brandPrefix).width;
+  const suffixW = ctx.measureText(brandSuffix).width;
+  const textW = prefixW + suffixW;
+
+  const boxPadX = Math.round(iconSize * 0.38);
+  const boxPadY = Math.round(iconSize * 0.24);
+  const boxW = boxPadX * 2 + iconSize + gap + textW;
+  const boxH = iconSize + boxPadY * 2;
+  const bx = w - pad - boxW;
+  const by = h - pad - boxH;
+  const radius = Math.round(boxH * 0.24);
+
+  // Subtle dark frosted backing for guaranteed contrast on any footage
+  ctx.fillStyle = 'rgba(10, 12, 18, 0.56)';
+  ctx.strokeStyle = 'rgba(96, 165, 250, 0.24)';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, radius);
+  ctx.fill();
+  ctx.stroke();
+
+  const logoImg = getBrandLogoImage();
+  const iconX = bx + boxPadX;
+  const iconY = by + boxPadY;
+  if (logoImg) {
+    ctx.drawImage(logoImg, iconX, iconY, iconSize, iconSize);
+  } else {
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.roundRect(iconX, iconY, iconSize, iconSize, Math.round(iconSize * 0.25));
+    ctx.fill();
+  }
+
+  ctx.textBaseline = 'middle';
+  const textX = iconX + iconSize + gap;
+  const textY = by + boxH * 0.5 + 0.5;
+  ctx.fillStyle = 'rgba(244, 244, 246, 0.92)';
+  ctx.fillText(brandPrefix, textX, textY);
+  ctx.fillStyle = 'rgba(96, 165, 250, 0.95)';
+  ctx.fillText(brandSuffix, textX + prefixW, textY);
 
   ctx.restore();
 }
@@ -986,6 +1835,10 @@ function renderCompositePass(
   }
 
   drawVignette(ctx, w, h, settings.vignette);
+
+  if (settings.brandWatermark) {
+    drawBrandWatermark(ctx, w, h);
+  }
 }
 
 export function renderMotionFrame(

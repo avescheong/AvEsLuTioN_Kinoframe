@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
+import { getEffectCatalogItem } from '../data/effectsCatalog';
 import type { EffectEmitter, EffectType } from '../types';
 
 interface TimelineTrackProps {
@@ -25,24 +26,8 @@ interface DragState {
 
 function getBarColors(type: EffectType, selected: boolean): string {
   const ring = selected ? 'ring-1 ring-[#F2B705]' : '';
-  switch (type) {
-    case 'thunder':
-      return `bg-purple-500/30 border-purple-400/60 text-purple-100 ${ring}`;
-    case 'fire':
-      return `bg-orange-500/30 border-orange-400/60 text-orange-100 ${ring}`;
-    case 'water':
-      return `bg-sky-500/30 border-sky-400/60 text-sky-100 ${ring}`;
-    case 'ice':
-      return `bg-cyan-400/25 border-cyan-300/60 text-cyan-100 ${ring}`;
-    case 'energy':
-      return `bg-amber-400/25 border-amber-300/60 text-amber-100 ${ring}`;
-    case 'slash':
-      return `bg-yellow-500/30 border-yellow-300/60 text-yellow-100 ${ring}`;
-    case 'wind':
-      return `bg-emerald-400/25 border-emerald-300/55 text-emerald-100 ${ring}`;
-    case 'smoke':
-      return `bg-slate-400/25 border-slate-300/50 text-slate-100 ${ring}`;
-  }
+  const base = getEffectCatalogItem(type).timelineColors;
+  return `${base} ${ring}`;
 }
 
 export function TimelineTrack({

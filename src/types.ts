@@ -12,6 +12,10 @@ export type CameraPreset =
   | 'orbit'
   | 'impact-shake';
 
+export type MotionEase = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
+
+export type EffectCategory = 'elemental' | 'action' | 'optical' | 'glitch';
+
 export type EffectType =
   | 'thunder'
   | 'fire'
@@ -20,7 +24,17 @@ export type EffectType =
   | 'energy'
   | 'slash'
   | 'wind'
-  | 'smoke';
+  | 'smoke'
+  | 'lens-flare'
+  | 'god-rays'
+  | 'saber-beam'
+  | 'shockwave'
+  | 'rgb-glitch'
+  | 'bokeh'
+  | 'light-leak'
+  | 'cyber-portal'
+  | 'speed-lines'
+  | 'rain-sparks';
 
 export type ColorGradePreset =
   | 'original'
@@ -58,6 +72,7 @@ export interface MotionSettings {
   aspectRatio: AspectRatio;
   durationSec: number;
   cameraPreset: CameraPreset;
+  motionEase: MotionEase;
   motionIntensity: number; // 0 to 100
   focalX: number; // 0 to 1
   focalY: number; // 0 to 1
@@ -66,6 +81,7 @@ export interface MotionSettings {
   colorGrade: ColorGradePreset;
   audioEnabled: boolean;
   audioVolume: number; // 0 to 100
+  brandWatermark?: boolean;
 }
 
 export interface MotionPreset {

@@ -1,40 +1,39 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
   Check,
-  Cloud,
   Copy,
-  Droplets,
   Eye,
   EyeOff,
   Film,
-  Flame,
   Loader2,
   Pencil,
   RefreshCw,
+  Search,
   Sliders,
-  Snowflake,
   Sparkles,
-  Swords,
   Trash2,
   Volume2,
   Wand2,
-  Wind,
-  Zap,
+  X,
 } from 'lucide-react';
+import { EFFECT_CATALOG, EFFECT_CATEGORIES } from '../data/effectsCatalog';
 import type {
   AiVideoSettings,
   AspectRatio,
   CameraPreset,
   ColorGradePreset,
+  EffectCategory,
   EffectEmitter,
   EffectType,
+  MotionEase,
   MotionPreset,
   MotionSettings,
   RenderedClip,
   StudioMode,
 } from '../types';
+import { EffectIcon } from './EffectIcon';
 
 type BrowserInspectorTab = 'effects' | 'camera' | 'presets';
 
@@ -79,23 +78,19 @@ const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'impact-shake', label: 'Impact Shake' },
 ];
 
+const MOTION_EASES: Array<{ id: MotionEase; label: string; hint: string }> = [
+  { id: 'linear', label: 'Linear', hint: 'Constant speed' },
+  { id: 'ease-in', label: 'Ease-In', hint: 'Accelerates in' },
+  { id: 'ease-out', label: 'Ease-Out', hint: 'Smooth landing' },
+  { id: 'ease-in-out', label: 'Ease-InOut', hint: 'Cinema S-curve' },
+];
+
 const COLOR_GRADES: Array<{ id: ColorGradePreset; label: string }> = [
   { id: 'original', label: 'Original' },
   { id: 'dark-cavern', label: 'Dark Cavern' },
   { id: 'ember-cinema', label: 'Ember Cinema' },
   { id: 'frost-steel', label: 'Frost Steel' },
   { id: 'anime-pop', label: 'High-Contrast' },
-];
-
-export const EFFECT_CATALOG: Array<{ type: EffectType; label: string }> = [
-  { type: 'thunder', label: 'Thunder' },
-  { type: 'fire', label: 'Fire' },
-  { type: 'water', label: 'Water' },
-  { type: 'ice', label: 'Ice' },
-  { type: 'energy', label: 'Energy' },
-  { type: 'slash', label: 'Blade Slash' },
-  { type: 'wind', label: 'Wind' },
-  { type: 'smoke', label: 'Smoke' },
 ];
 
 const AI_PROMPT_PRESETS: Array<{ label: string; prompt: string }> = [
@@ -116,26 +111,29 @@ const AI_PROMPT_PRESETS: Array<{ label: string; prompt: string }> = [
   },
 ];
 
-function EffectIcon({ type }: { type: EffectType }) {
-  const cls = 'w-3.5 h-3.5 shrink-0';
-  switch (type) {
-    case 'thunder':
-      return <Zap className={`${cls} text-purple-300`} aria-hidden="true" />;
-    case 'fire':
-      return <Flame className={`${cls} text-orange-300`} aria-hidden="true" />;
-    case 'water':
-      return <Droplets className={`${cls} text-sky-300`} aria-hidden="true" />;
-    case 'ice':
-      return <Snowflake className={`${cls} text-cyan-200`} aria-hidden="true" />;
-    case 'energy':
-      return <Sparkles className={`${cls} text-amber-300`} aria-hidden="true" />;
-    case 'slash':
-      return <Swords className={`${cls} text-amber-200`} aria-hidden="true" />;
-    case 'wind':
-      return <Wind className={`${cls} text-emerald-200`} aria-hidden="true" />;
-    case 'smoke':
-      return <Cloud className={`${cls} text-slate-300`} aria-hidden="true" />;
+function EaseCurveGlyph({ ease, active }: { ease: MotionEase; active: boolean }) {
+  const stroke = active ? '#F2B705' : '#8E8E9B';
+  let path = 'M2 11 L16 2';
+  if (ease === 'ease-in') {
+    path = 'M2 11 C10 11, 14 8, 16 2';
+  } else if (ease === 'ease-out') {
+    path = 'M2 11 C4 5, 8 2, 16 2';
+  } else if (ease === 'ease-in-out') {
+    path = 'M2 11 C8 11, 10 2, 16 2';
   }
+
+  return (
+    <svg
+      width="18"
+      height="13"
+      viewBox="0 0 18 13"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <path d={path} stroke={stroke} strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 export function InspectorPanel({
@@ -170,6 +168,8 @@ export function InspectorPanel({
   onExtendAiClip,
 }: InspectorPanelProps) {
   const [browserTab, setBrowserTab] = useState<BrowserInspectorTab>('effects');
+  const [effectCategory, setEffectCategory] = useState<'all' | EffectCategory>('all');
+  const [effectSearch, setEffectSearch] = useState('');
   const [newPresetName, setNewPresetName] = useState('');
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const [editingPresetName, setEditingPresetName] = useState('');
@@ -180,6 +180,19 @@ export function InspectorPanel({
     { value: '16:9', label: '16:9 Landscape' },
     { value: '9:16', label: '9:16 Portrait' },
   ];
+
+  const filteredEffects = useMemo(() => {
+    const query = effectSearch.trim().toLowerCase();
+    return EFFECT_CATALOG.filter((item) => {
+      if (effectCategory !== 'all' && item.category !== effectCategory) return false;
+      if (!query) return true;
+      return (
+        item.label.toLowerCase().includes(query) ||
+        item.subtitle.toLowerCase().includes(query) ||
+        item.category.toLowerCase().includes(query)
+      );
+    });
+  }, [effectCategory, effectSearch]);
 
   const selectedEffect =
     motionSettings.effects.find((item) => item.id === selectedEffectId) ?? null;
@@ -271,25 +284,95 @@ export function InspectorPanel({
         {studioMode === 'browser' ? (
           browserTab === 'effects' ? (
             <>
-              {/* Add Elemental / Action Effect Palette */}
+              {/* After Effects-Style Searchable & Categorized Effects Library */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-medium text-[#D4D4DC]">Add Action Effect</span>
-                  <span className="text-[11px] text-[#8E8E9B]">Click to spawn on stage</span>
+                  <span className="text-xs font-medium text-[#D4D4DC]">Effects Library</span>
+                  <span className="text-[11px] font-mono tabular-nums text-[#8E8E9B]">
+                    {filteredEffects.length} / {EFFECT_CATALOG.length} VFX
+                  </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {EFFECT_CATALOG.map((item) => (
+
+                {/* Search Input */}
+                <div className="relative mb-2.5">
+                  <Search
+                    className="w-3.5 h-3.5 text-[#7D7D8A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={effectSearch}
+                    onChange={(e) => setEffectSearch(e.target.value)}
+                    placeholder="Search flare, glitch, saber, fire..."
+                    aria-label="Search effects library"
+                    className="w-full rounded-md bg-[#0A0A0C] border border-[#25252E] focus:border-[#F2B705] focus:outline-none pl-8 pr-7 py-1.5 text-xs text-[#F4F4F6] placeholder:text-[#636370]"
+                  />
+                  {effectSearch && (
                     <button
-                      key={item.type}
                       type="button"
-                      onClick={() => onAddEffect(item.type)}
-                      className="inline-flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium bg-[#17171D] hover:bg-[#202029] border border-[#27272F] hover:border-[#F2B705]/60 text-[#E4E4EC] transition-colors whitespace-nowrap cursor-pointer"
+                      onClick={() => setEffectSearch('')}
+                      aria-label="Clear effect search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7D7D8A] hover:text-[#F4F4F6] cursor-pointer"
                     >
-                      <EffectIcon type={item.type} />
-                      <span>{item.label}</span>
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
-                  ))}
+                  )}
                 </div>
+
+                {/* Category Filter Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Effect categories"
+                  className="flex items-center gap-1 overflow-x-auto pb-2 mb-1"
+                >
+                  {EFFECT_CATEGORIES.map((cat) => {
+                    const active = effectCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setEffectCategory(cat.id)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-[#F2B705]/15 text-[#F2B705]'
+                            : 'bg-[#17171D] text-[#8E8E9B] hover:text-[#E4E4EC]'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Library Grid */}
+                {filteredEffects.length === 0 ? (
+                  <p className="text-xs text-[#7D7D8A] py-4 text-center">
+                    No matching effects. Try clearing the search filter.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5 max-h-[228px] overflow-y-auto pr-1">
+                    {filteredEffects.map((item) => (
+                      <button
+                        key={item.type}
+                        type="button"
+                        onClick={() => onAddEffect(item.type)}
+                        className="flex items-start gap-2 px-2.5 py-2 rounded-md text-left bg-[#17171D] hover:bg-[#20202A] border border-[#26262F] hover:border-[#F2B705]/60 transition-colors cursor-pointer"
+                      >
+                        <EffectIcon type={item.type} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-[#E4E4EC] truncate leading-tight">
+                            {item.label}
+                          </div>
+                          <div className="text-[10px] text-[#848493] truncate mt-0.5 leading-tight">
+                            {item.subtitle}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Active Effect Layers List */}
@@ -630,6 +713,42 @@ export function InspectorPanel({
                     className="studio-slider w-full"
                   />
                 </div>
+
+                {/* Motion Ease Selector */}
+                <div className="mt-4 pt-3.5 border-t border-[#1D1D25]">
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="text-xs font-medium text-[#D4D4DC]">Motion Ease</label>
+                    <span className="text-[11px] text-[#8E8E9B]">
+                      {MOTION_EASES.find((m) => m.id === (motionSettings.motionEase ?? 'ease-in-out'))?.hint}
+                    </span>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Motion Ease"
+                    className="grid grid-cols-2 gap-2"
+                  >
+                    {MOTION_EASES.map((ease) => {
+                      const active = (motionSettings.motionEase ?? 'ease-in-out') === ease.id;
+                      return (
+                        <button
+                          key={ease.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => onChangeMotion({ motionEase: ease.id })}
+                          className={`inline-flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'bg-[#1E1E26] border-[#F2B705] text-[#F4F4F6]'
+                              : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
+                          }`}
+                        >
+                          <span>{ease.label}</span>
+                          <EaseCurveGlyph ease={ease.id} active={active} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               {/* Cinema Color Grade & Vignette */}
@@ -718,6 +837,37 @@ export function InspectorPanel({
                   </div>
                 )}
               </div>
+
+              {/* Personal Brand Watermark Stamp */}
+              <div className="pt-4 border-t border-[#222229] space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#D4D4DC]">
+                    <img
+                      src="/assets/aistudio/aveslution-logo-cobalt_dd8bafcc.svg"
+                      alt="AvESLuTion mark"
+                      referrerPolicy="no-referrer"
+                      className="w-4 h-4 rounded-[4px] shrink-0"
+                    />
+                    <span>Brand Watermark</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeMotion({ brandWatermark: !(motionSettings.brandWatermark ?? false) })
+                    }
+                    className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors cursor-pointer ${
+                      motionSettings.brandWatermark
+                        ? 'bg-[#60A5FA]/15 border-[#60A5FA]/50 text-[#93C5FD]'
+                        : 'bg-[#17171D] border-[#27272F] text-[#8E8E9B]'
+                    }`}
+                  >
+                    {motionSettings.brandWatermark ? 'Shown' : 'Off'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#8E8E9B] leading-relaxed">
+                  Adds a subtle AvESLuTion Kinoframe corner mark onto live previews and exported WebM videos.
+                </p>
+              </div>
             </>
           ) : (
             /* Presets Tab */
@@ -805,9 +955,8 @@ export function InspectorPanel({
                                   {preset.name}
                                 </p>
                                 <p className="text-[11px] font-mono tabular-nums text-[#8E8E9B] mt-0.5">
-                                  {preset.settings.cameraPreset} · {preset.settings.effects.length}{' '}
-                                  {preset.settings.effects.length === 1 ? 'fx' : 'fx'} · vig{' '}
-                                  {preset.settings.vignette}%
+                                  {preset.settings.cameraPreset} · {preset.settings.motionEase ?? 'ease-in-out'} ·{' '}
+                                  {preset.settings.effects.length} fx
                                 </p>
                               </div>
                             )}
@@ -877,8 +1026,8 @@ export function InspectorPanel({
                           {preset.name}
                         </p>
                         <p className="text-[11px] font-mono tabular-nums text-[#8E8E9B] mt-0.5">
-                          {preset.settings.cameraPreset} · {preset.settings.effects.length} fx ·{' '}
-                          {preset.settings.colorGrade}
+                          {preset.settings.cameraPreset} · {preset.settings.motionEase ?? 'ease-in-out'} ·{' '}
+                          {preset.settings.effects.length} fx
                         </p>
                       </div>
                       <button

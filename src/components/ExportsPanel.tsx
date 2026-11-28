@@ -1,4 +1,4 @@
-import { Download, Film, Play, Trash2 } from 'lucide-react';
+import { Download, Play, Trash2 } from 'lucide-react';
 import type { RenderedClip } from '../types';
 
 interface ExportsPanelProps {
@@ -38,10 +38,15 @@ export function ExportsPanel({
 
       {clips.length === 0 ? (
         <div className="py-20 text-center">
-          <Film className="w-9 h-9 text-[#4B4B57] mx-auto mb-3" aria-hidden="true" />
+          <img
+            src="/assets/aistudio/aveslution-logo-cobalt_dd8bafcc.svg"
+            alt="AvESLuTion Kinoframe"
+            referrerPolicy="no-referrer"
+            className="w-11 h-11 rounded-[10px] mx-auto mb-3.5 ring-1 ring-white/10"
+          />
           <p className="text-sm font-medium text-[#D4D4DC]">No videos rendered yet</p>
           <p className="text-xs text-[#8E8E9B] mt-1 max-w-md mx-auto">
-            Return to the Stage and click Render Local Video for an instant free WebM export, or generate an AI clip with Gemini Omni Flash.
+            Return to the AvESLuTion Kinoframe stage and click Render Video for an instant free WebM export, or generate an AI clip with Gemini Omni Flash.
           </p>
           <button
             type="button"

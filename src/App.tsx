@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExportsPanel } from './components/ExportsPanel';
-import { EFFECT_CATALOG, InspectorPanel } from './components/InspectorPanel';
+import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
 import { StageViewport } from './components/StageViewport';
 import { TopBar } from './components/TopBar';
+import { getEffectCatalogItem } from './data/effectsCatalog';
 import {
   BUILT_IN_PRESETS,
   cloneEffectsWithFreshIds,
@@ -81,6 +82,7 @@ const INITIAL_MOTION_SETTINGS: MotionSettings = {
   aspectRatio: '16:9',
   durationSec: 6,
   cameraPreset: 'push-in',
+  motionEase: 'ease-in-out',
   motionIntensity: 62,
   focalX: 0.64,
   focalY: 0.56,
@@ -89,6 +91,7 @@ const INITIAL_MOTION_SETTINGS: MotionSettings = {
   colorGrade: 'dark-cavern',
   audioEnabled: true,
   audioVolume: 75,
+  brandWatermark: false,
 };
 
 const INITIAL_AI_SETTINGS: AiVideoSettings = {
@@ -325,7 +328,7 @@ export default function App() {
   };
 
   const handleAddEffect = (type: EffectType) => {
-    const baseName = EFFECT_CATALOG.find((c) => c.type === type)?.label || type;
+    const meta = getEffectCatalogItem(type);
     const id = `fx-${type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     updateMotionWithHistory((prev) => {
@@ -334,13 +337,13 @@ export default function App() {
       const newEmitter: EffectEmitter = {
         id,
         type,
-        label: `${baseName} ${sameTypeCount + 1}`,
+        label: `${meta.label} ${sameTypeCount + 1}`,
         x: Math.min(0.82, Math.max(0.18, 0.44 + offsetStep)),
         y: Math.min(0.8, Math.max(0.2, 0.44 + (prev.effects.length % 3) * 0.07)),
-        scale: 1.0,
-        intensity: 85,
-        rotation: type === 'slash' ? -22 : 0,
-        particleGravity: 0,
+        scale: meta.defaultScale ?? 1.0,
+        intensity: meta.defaultIntensity ?? 85,
+        rotation: meta.defaultRotation ?? 0,
+        particleGravity: meta.defaultGravity ?? 0,
         startPct: 0,
         endPct: 1,
         enabled: true,
@@ -392,7 +395,7 @@ export default function App() {
     updateMotionWithHistory((prev) => {
       const source = prev.effects.find((e) => e.id === id);
       if (!source) return prev;
-      const baseName = EFFECT_CATALOG.find((c) => c.type === source.type)?.label || source.type;
+      const baseName = getEffectCatalogItem(source.type).label;
       const sameTypeCount = prev.effects.filter((e) => e.type === source.type).length;
       const copy: EffectEmitter = {
         ...source,
@@ -433,11 +436,13 @@ export default function App() {
       aspectRatio: preset.settings.aspectRatio,
       durationSec: preset.settings.durationSec,
       cameraPreset: preset.settings.cameraPreset,
+      motionEase: preset.settings.motionEase ?? 'ease-in-out',
       motionIntensity: preset.settings.motionIntensity,
       vignette: preset.settings.vignette,
       colorGrade: preset.settings.colorGrade || 'original',
       audioEnabled: preset.settings.audioEnabled ?? prev.audioEnabled,
       audioVolume: preset.settings.audioVolume ?? prev.audioVolume,
+      brandWatermark: preset.settings.brandWatermark ?? prev.brandWatermark,
       effects: clonedEffects,
     }));
     setSelectedEffectId(clonedEffects[0]?.id ?? null);

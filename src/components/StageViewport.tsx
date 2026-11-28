@@ -1,29 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent } from 'react';
 import {
-  Cloud,
   Columns2,
   Crosshair,
   Download,
-  Droplets,
   Eye,
   EyeOff,
-  Flame,
   Loader2,
   Pause,
   Play,
   Redo2,
   RotateCcw,
-  Snowflake,
-  Sparkles,
-  Swords,
   Undo2,
   Upload,
   Volume2,
   VolumeX,
-  Wind,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   computeCameraTransform,
@@ -37,12 +29,12 @@ import { ProceduralSoundEngine } from '../engine/soundEngine';
 import type {
   AspectRatio,
   EffectEmitter,
-  EffectType,
   MotionSettings,
   RenderedClip,
   SourceImage,
   StudioMode,
 } from '../types';
+import { EffectIcon } from './EffectIcon';
 import { TimelineTrack } from './TimelineTrack';
 
 interface StageViewportProps {
@@ -81,28 +73,6 @@ function formatTimecode(seconds: number): string {
   const secs = Math.floor(clamped % 60);
   const tenths = Math.floor((clamped % 1) * 10);
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
-}
-
-function EffectPinIcon({ type }: { type: EffectType }) {
-  const cls = 'w-3.5 h-3.5 shrink-0';
-  switch (type) {
-    case 'thunder':
-      return <Zap className={`${cls} text-purple-300`} aria-hidden="true" />;
-    case 'fire':
-      return <Flame className={`${cls} text-orange-300`} aria-hidden="true" />;
-    case 'water':
-      return <Droplets className={`${cls} text-sky-300`} aria-hidden="true" />;
-    case 'ice':
-      return <Snowflake className={`${cls} text-cyan-200`} aria-hidden="true" />;
-    case 'energy':
-      return <Sparkles className={`${cls} text-amber-300`} aria-hidden="true" />;
-    case 'slash':
-      return <Swords className={`${cls} text-amber-200`} aria-hidden="true" />;
-    case 'wind':
-      return <Wind className={`${cls} text-emerald-200`} aria-hidden="true" />;
-    case 'smoke':
-      return <Cloud className={`${cls} text-slate-300`} aria-hidden="true" />;
-  }
 }
 
 export function StageViewport({
@@ -712,7 +682,7 @@ export function StageViewport({
                           : 'p-1.5 bg-[#0A0A0C]/75 hover:bg-[#0A0A0C]/90 border border-white/25 hover:border-white/60 text-[#D4D4DC]'
                       }`}
                     >
-                      <EffectPinIcon type={emitter.type} />
+                      <EffectIcon type={emitter.type} />
                       {isSelected && (
                         <span className="text-[11px] font-medium whitespace-nowrap pr-0.5">
                           {emitter.label}

@@ -145,6 +145,75 @@ export class ProceduralSoundEngine {
         filterNode.Q.value = 0.8;
         break;
       }
+      case 'lens-flare':
+      case 'god-rays':
+      case 'bokeh':
+      case 'light-leak': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 1200;
+        filterNode.Q.value = 1.8;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'sine';
+        oscNode.frequency.value = emitter.type === 'bokeh' ? 528 : 396;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.14;
+        oscNode.connect(oscGain);
+        oscGain.connect(gainNode);
+        oscNode.start();
+        break;
+      }
+      case 'saber-beam': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 340;
+        filterNode.Q.value = 2.6;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'sawtooth';
+        oscNode.frequency.value = 92;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.22;
+        oscNode.connect(oscGain);
+        oscGain.connect(filterNode);
+        oscNode.start();
+        break;
+      }
+      case 'shockwave': {
+        filterNode.type = 'lowpass';
+        filterNode.frequency.value = 220;
+        filterNode.Q.value = 1.4;
+        break;
+      }
+      case 'rgb-glitch': {
+        filterNode.type = 'highpass';
+        filterNode.frequency.value = 1800;
+        filterNode.Q.value = 3.5;
+        break;
+      }
+      case 'cyber-portal': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 640;
+        filterNode.Q.value = 1.4;
+        oscNode = this.ctx.createOscillator();
+        oscNode.type = 'triangle';
+        oscNode.frequency.value = 148;
+        const oscGain = this.ctx.createGain();
+        oscGain.gain.value = 0.22;
+        oscNode.connect(oscGain);
+        oscGain.connect(gainNode);
+        oscNode.start();
+        break;
+      }
+      case 'speed-lines': {
+        filterNode.type = 'bandpass';
+        filterNode.frequency.value = 920;
+        filterNode.Q.value = 2.4;
+        break;
+      }
+      case 'rain-sparks': {
+        filterNode.type = 'highpass';
+        filterNode.frequency.value = 1400;
+        filterNode.Q.value = 1.1;
+        break;
+      }
     }
 
     noiseSource.connect(filterNode);
@@ -221,6 +290,35 @@ export class ProceduralSoundEngine {
       panner.connect(this.masterGain);
       osc.start(now);
       osc.stop(now + 0.28);
+    } else if (type === 'shockwave') {
+      // Deep cinema sub-bass impact drop
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(145, now);
+      osc.frequency.exponentialRampToValueAtTime(34, now + 0.45);
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(0.45 * level, now + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+      osc.connect(env);
+      env.connect(panner);
+      panner.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.54);
+    } else if (type === 'rgb-glitch') {
+      // Crisp digital data burst
+      const osc = this.ctx.createOscillator();
+      osc.type = 'square';
+      const freq = 420 + Math.random() * 1900;
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.setValueAtTime(freq * 0.5, now + 0.04);
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(0.14 * level, now + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      osc.connect(env);
+      env.connect(panner);
+      panner.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.1);
     }
   }
 
@@ -332,6 +430,81 @@ export class ProceduralSoundEngine {
         }
         case 'smoke': {
           bedGain = 0.16 * level;
+          break;
+        }
+        case 'lens-flare':
+        case 'god-rays':
+        case 'bokeh':
+        case 'light-leak': {
+          bedGain = 0.12 * level;
+          if (voice.oscNode) {
+            voice.oscNode.frequency.setTargetAtTime(
+              (emitter.type === 'bokeh' ? 520 : 390) + Math.sin(timeSec * 1.8) * 18,
+              now,
+              0.1
+            );
+          }
+          break;
+        }
+        case 'saber-beam': {
+          bedGain = 0.26 * level;
+          if (voice.oscNode) {
+            voice.oscNode.frequency.setTargetAtTime(
+              92 + Math.sin(timeSec * 14) * 8,
+              now,
+              0.04
+            );
+          }
+          voice.filterNode.frequency.setTargetAtTime(
+            320 + Math.abs(Math.sin(timeSec * 6.5)) * 280,
+            now,
+            0.05
+          );
+          break;
+        }
+        case 'shockwave': {
+          bedGain = 0.08 * level;
+          const bucket = Math.floor(timeSec * 0.85);
+          if (bucket !== voice.lastPulseBucket && level > 0.15) {
+            voice.lastPulseBucket = bucket;
+            this.triggerImpulse('shockwave', pan, level);
+          }
+          break;
+        }
+        case 'rgb-glitch': {
+          bedGain = 0.11 * level;
+          const bucket = Math.floor(timeSec * 4.5);
+          if (bucket !== voice.lastPulseBucket && level > 0.15) {
+            voice.lastPulseBucket = bucket;
+            this.triggerImpulse('rgb-glitch', pan, level);
+          }
+          break;
+        }
+        case 'cyber-portal': {
+          bedGain = 0.26 * level;
+          voice.filterNode.frequency.setTargetAtTime(
+            580 + Math.sin(timeSec * 9.2) * 240,
+            now,
+            0.05
+          );
+          break;
+        }
+        case 'speed-lines': {
+          bedGain = 0.22 * level;
+          voice.filterNode.frequency.setTargetAtTime(
+            820 + Math.sin(timeSec * 8.4) * 320,
+            now,
+            0.05
+          );
+          break;
+        }
+        case 'rain-sparks': {
+          bedGain = 0.22 * level;
+          voice.filterNode.frequency.setTargetAtTime(
+            1350 + Math.sin(timeSec * 13.1) * 420,
+            now,
+            0.04
+          );
           break;
         }
       }

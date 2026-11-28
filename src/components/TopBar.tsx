@@ -38,13 +38,21 @@ export function TopBar({
   return (
     <>
       <header className="sticky top-0 z-30 h-14 bg-[#0A0A0C]/95 backdrop-blur-sm border-b border-[#222229] px-6 flex items-center justify-between gap-8">
-        {/* Zone 1: Single text wordmark */}
+        {/* Zone 1: Single-line brand mark & wordmark */}
         <button
           type="button"
           onClick={() => onSelectNav('stage')}
-          className="font-display text-lg font-semibold tracking-tight text-[#F4F4F6] hover:text-[#F2B705] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F2B705] rounded-sm"
+          className="inline-flex items-center gap-2.5 text-left group whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F2B705] rounded-md"
         >
-          Kinoframe
+          <img
+            src="/assets/aistudio/aveslution-logo-cobalt_dd8bafcc.svg"
+            alt="AvESLuTion logo"
+            referrerPolicy="no-referrer"
+            className="w-7 h-7 rounded-[7px] shrink-0 ring-1 ring-white/10"
+          />
+          <span className="font-display text-base sm:text-lg font-semibold tracking-tight text-[#F4F4F6] group-hover:text-white transition-colors whitespace-nowrap">
+            AvESLuTion <span className="text-[#60A5FA] font-medium">Kinoframe</span>
+          </span>
         </button>
 
         {/* Zone 2: Clean single-line navigation links */}
