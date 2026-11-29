@@ -485,6 +485,8 @@ export function extractPresetSettings(
     durationSec: settings.durationSec,
     cameraPreset: settings.cameraPreset,
     motionEase: settings.motionEase ?? 'ease-in-out',
+    motionBezier: settings.motionBezier ? [...settings.motionBezier] : undefined,
+    effectsBezier: settings.effectsBezier ? [...settings.effectsBezier] : undefined,
     motionIntensity: settings.motionIntensity,
     vignette: settings.vignette,
     colorGrade: settings.colorGrade,

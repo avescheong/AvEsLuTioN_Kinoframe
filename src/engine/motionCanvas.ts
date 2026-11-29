@@ -1,11 +1,13 @@
 import type {
   AspectRatio,
   ColorGradePreset,
+  CubicBezierPoints,
   EffectEmitter,
   ExportResolution,
   MotionEase,
   MotionSettings,
 } from '../types';
+import { computeWarpedEffectTime, evaluateCubicBezier, resolveMotionBezier } from './easing';
 import { getEmitterEnvelope, ProceduralSoundEngine } from './soundEngine';
 
 export function getCanvasDimensions(
@@ -39,19 +41,14 @@ export function computeBeatSyncPulse(progress: number, settings: MotionSettings)
   return Math.min(1, peak);
 }
 
-export function applyMotionEase(rawT: number, ease: MotionEase = 'ease-in-out'): number {
+export function applyMotionEase(
+  rawT: number,
+  ease: MotionEase = 'ease-in-out',
+  bezier?: CubicBezierPoints
+): number {
   const t = Math.min(1, Math.max(0, rawT));
-  switch (ease) {
-    case 'linear':
-      return t;
-    case 'ease-in':
-      return t * t * t;
-    case 'ease-out':
-      return 1 - Math.pow(1 - t, 3);
-    case 'ease-in-out':
-    default:
-      return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-  }
+  const curve = resolveMotionBezier(ease, bezier);
+  return evaluateCubicBezier(t, curve);
 }
 
 function mulberry32(seed: number): () => number {
@@ -89,7 +86,7 @@ export function computeCameraTransform(
   settings: MotionSettings
 ): CameraTransform {
   const intensity = settings.motionIntensity / 100;
-  const eased = applyMotionEase(progress, settings.motionEase ?? 'ease-in-out');
+  const eased = applyMotionEase(progress, settings.motionEase ?? 'ease-in-out', settings.motionBezier);
 
   let zoom = 1.06 + intensity * 0.08;
   let offsetX = 0;
@@ -157,11 +154,13 @@ export function computeCameraTransform(
     rotation += Math.sin(timeSec * 71.7) * 0.006 * beatPulse;
   }
 
-  const maxSafeX = Math.max(0, (w * zoom - w) * 0.48);
-  const maxSafeY = Math.max(0, (h * zoom - h) * 0.48);
+  // Clamp zoom safely above 1.0 even when custom overshoot/anticipation curves dip below 0
+  const safeZoom = Math.max(1.01, zoom);
+  const maxSafeX = Math.max(0, (w * safeZoom - w) * 0.48);
+  const maxSafeY = Math.max(0, (h * safeZoom - h) * 0.48);
 
   return {
-    zoom,
+    zoom: safeZoom,
     offsetX: Math.max(-maxSafeX, Math.min(maxSafeX, offsetX)),
     offsetY: Math.max(-maxSafeY, Math.min(maxSafeY, offsetY)),
     rotation,
@@ -2432,9 +2431,10 @@ function renderEffectEmitter(
   timeSec: number,
   progress: number,
   focalX: number,
-  focalY: number
+  focalY: number,
+  effectsBezier?: CubicBezierPoints
 ) {
-  const envelope = getEmitterEnvelope(emitter, progress);
+  const envelope = getEmitterEnvelope(emitter, progress, effectsBezier);
   if (envelope <= 0.005) return;
 
   const pos = frameToScreenNorm(emitter.x, emitter.y, w, h, cam);
@@ -2706,6 +2706,12 @@ function renderCompositePass(
 
   drawColorGradeWash(ctx, w, h, settings.colorGrade);
 
+  const effectsCurve = resolveMotionBezier(
+    settings.motionEase ?? 'ease-in-out',
+    settings.effectsBezier ?? settings.motionBezier
+  );
+  const effectTimeSec = computeWarpedEffectTime(clampedTime, duration, effectsCurve);
+
   for (const emitter of settings.effects) {
     renderEffectEmitter(
       ctx,
@@ -2713,10 +2719,11 @@ function renderCompositePass(
       w,
       h,
       activeCam,
-      clampedTime,
+      effectTimeSec,
       progress,
       settings.focalX,
-      settings.focalY
+      settings.focalY,
+      effectsCurve
     );
   }
 

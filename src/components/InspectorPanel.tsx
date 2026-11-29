@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowDown,
   ArrowUp,
   Bookmark,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   Eye,
@@ -35,12 +37,13 @@ import type {
   EffectType,
   ExportFps,
   ExportResolution,
-  MotionEase,
   MotionPreset,
   MotionSettings,
   RenderedClip,
   StudioMode,
 } from '../types';
+import { EasingCurveEditor } from './EasingCurveEditor';
+import type { CurveTarget } from './EasingCurveEditor';
 import { EffectIcon } from './EffectIcon';
 
 interface InspectorPanelProps {
@@ -87,13 +90,6 @@ const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'impact-shake', label: 'Impact Shake' },
 ];
 
-const MOTION_EASES: Array<{ id: MotionEase; label: string; hint: string }> = [
-  { id: 'linear', label: 'Linear', hint: 'Constant speed' },
-  { id: 'ease-in', label: 'Ease-In', hint: 'Accelerates in' },
-  { id: 'ease-out', label: 'Ease-Out', hint: 'Smooth landing' },
-  { id: 'ease-in-out', label: 'Ease-InOut', hint: 'Cinema S-curve' },
-];
-
 const COLOR_GRADES: Array<{ id: ColorGradePreset; label: string }> = [
   { id: 'original', label: 'Original' },
   { id: 'dark-cavern', label: 'Dark Cavern' },
@@ -128,31 +124,6 @@ const AI_PROMPT_PRESETS: Array<{ label: string; prompt: string }> = [
       'Crystalline frost spreads across the ground with swirling glacial mist, shimmering ice shards orbiting the action pose in slow motion.',
   },
 ];
-
-function EaseCurveGlyph({ ease, active }: { ease: MotionEase; active: boolean }) {
-  const stroke = active ? '#F2B705' : '#8E8E9B';
-  let path = 'M2 11 L16 2';
-  if (ease === 'ease-in') {
-    path = 'M2 11 C10 11, 14 8, 16 2';
-  } else if (ease === 'ease-out') {
-    path = 'M2 11 C4 5, 8 2, 16 2';
-  } else if (ease === 'ease-in-out') {
-    path = 'M2 11 C8 11, 10 2, 16 2';
-  }
-
-  return (
-    <svg
-      width="18"
-      height="13"
-      viewBox="0 0 18 13"
-      fill="none"
-      aria-hidden="true"
-      className="shrink-0"
-    >
-      <path d={path} stroke={stroke} strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 export function InspectorPanel({
   studioMode,
@@ -198,6 +169,18 @@ export function InspectorPanel({
   const [editingPresetName, setEditingPresetName] = useState('');
   const [followUpPrompt, setFollowUpPrompt] = useState('');
   const [extendDuration, setExtendDuration] = useState<'5s' | '10s'>('5s');
+  const [curveTarget, setCurveTarget] = useState<CurveTarget>('both');
+  const curveSectionRef = useRef<HTMLDivElement | null>(null);
+  const pendingCurveScrollRef = useRef(false);
+
+  useEffect(() => {
+    if (browserTab === 'camera' && pendingCurveScrollRef.current) {
+      pendingCurveScrollRef.current = false;
+      requestAnimationFrame(() => {
+        curveSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
+  }, [browserTab]);
 
   const aspectOptions: Array<{ value: AspectRatio; label: string }> = [
     { value: '16:9', label: '16:9 Landscape' },
@@ -774,6 +757,23 @@ export function InspectorPanel({
                         Pulls particles and arcs toward the Camera Aim focal point (shown as a dotted line).
                       </p>
                     </div>
+
+                    {/* Quick Jump to Visual Easing Curve Editor */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurveTarget('effects');
+                        pendingCurveScrollRef.current = true;
+                        onChangeBrowserTab('camera');
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#16161D] hover:bg-[#1E1E28] border border-[#262632] hover:border-[#60A5FA]/60 text-xs text-[#D4D4DC] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <Activity className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" aria-hidden="true" />
+                        <span className="truncate">Edit Effect Acceleration Curve</span>
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#8E8E9B] shrink-0" aria-hidden="true" />
+                    </button>
                   </div>
                 )}
               </div>
@@ -928,40 +928,16 @@ export function InspectorPanel({
                   />
                 </div>
 
-                {/* Motion Ease Selector */}
-                <div className="mt-4 pt-3.5 border-t border-[#1D1D25]">
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-medium text-[#D4D4DC]">Motion Ease</label>
-                    <span className="text-[11px] text-[#8E8E9B]">
-                      {MOTION_EASES.find((m) => m.id === (motionSettings.motionEase ?? 'ease-in-out'))?.hint}
-                    </span>
-                  </div>
-                  <div
-                    role="radiogroup"
-                    aria-label="Motion Ease"
-                    className="grid grid-cols-2 gap-2"
-                  >
-                    {MOTION_EASES.map((ease) => {
-                      const active = (motionSettings.motionEase ?? 'ease-in-out') === ease.id;
-                      return (
-                        <button
-                          key={ease.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => onChangeMotion({ motionEase: ease.id })}
-                          className={`inline-flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
-                            active
-                              ? 'bg-[#1E1E26] border-[#F2B705] text-[#F4F4F6]'
-                              : 'bg-[#17171D] border-[#27272F] text-[#A1A1AF] hover:text-[#F4F4F6]'
-                          }`}
-                        >
-                          <span>{ease.label}</span>
-                          <EaseCurveGlyph ease={ease.id} active={active} />
-                        </button>
-                      );
-                    })}
-                  </div>
+                {/* Visual Easing Curve Editor */}
+                <div ref={curveSectionRef} className="mt-4 pt-3.5 border-t border-[#1D1D25]">
+                  <EasingCurveEditor
+                    motionEase={motionSettings.motionEase ?? 'ease-in-out'}
+                    motionBezier={motionSettings.motionBezier}
+                    effectsBezier={motionSettings.effectsBezier}
+                    target={curveTarget}
+                    onChangeTarget={setCurveTarget}
+                    onChange={onChangeMotion}
+                  />
                 </div>
 
                 {/* Beat-Sync Impact Camera Punch */}

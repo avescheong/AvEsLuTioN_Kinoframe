@@ -24,7 +24,9 @@ export type CameraPreset =
   | 'orbit'
   | 'impact-shake';
 
-export type MotionEase = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
+export type MotionEase = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'custom';
+
+export type CubicBezierPoints = [number, number, number, number];
 
 export type EffectCategory = 'anime' | 'elemental' | 'action' | 'optical' | 'glitch';
 
@@ -94,6 +96,8 @@ export interface MotionSettings {
   durationSec: number;
   cameraPreset: CameraPreset;
   motionEase: MotionEase;
+  motionBezier?: CubicBezierPoints;
+  effectsBezier?: CubicBezierPoints;
   motionIntensity: number; // 0 to 100
   focalX: number; // 0 to 1
   focalY: number; // 0 to 1

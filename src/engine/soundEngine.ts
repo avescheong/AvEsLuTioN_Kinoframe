@@ -1,9 +1,15 @@
-import type { EffectEmitter, EffectType, MotionSettings } from '../types';
+import type { CubicBezierPoints, EffectEmitter, EffectType, MotionSettings } from '../types';
+import { evaluateCubicBezier, resolveMotionBezier } from './easing';
 
 /**
  * Computes the smooth 0..1 envelope of an effect emitter at normalized timeline progress.
+ * When a cubic-Bézier curve is supplied, fade-in and fade-out ramps follow its acceleration profile.
  */
-export function getEmitterEnvelope(emitter: EffectEmitter, progress: number): number {
+export function getEmitterEnvelope(
+  emitter: EffectEmitter,
+  progress: number,
+  bezier?: CubicBezierPoints
+): number {
   if (!emitter.enabled || emitter.intensity <= 0) return 0;
   const start = Math.max(0, Math.min(1, emitter.startPct));
   const end = Math.max(start + 0.02, Math.min(1, emitter.endPct));
@@ -14,10 +20,12 @@ export function getEmitterEnvelope(emitter: EffectEmitter, progress: number): nu
   const fade = Math.min(0.08, span * 0.22);
 
   if (progress < start + fade && start > 0) {
-    return (progress - start) / fade;
+    const raw = (progress - start) / fade;
+    return bezier ? Math.max(0, Math.min(1, evaluateCubicBezier(raw, bezier))) : raw;
   }
   if (progress > end - fade && end < 1) {
-    return (end - progress) / fade;
+    const raw = (end - progress) / fade;
+    return bezier ? Math.max(0, Math.min(1, evaluateCubicBezier(raw, bezier))) : raw;
   }
   return 1;
 }
@@ -463,6 +471,10 @@ export class ProceduralSoundEngine {
     if (!isPlaying || !settings.audioEnabled) return;
 
     const progress = Math.max(0, Math.min(1, timeSec / Math.max(1, settings.durationSec)));
+    const effectsBezier = resolveMotionBezier(
+      settings.motionEase ?? 'ease-in-out',
+      settings.effectsBezier ?? settings.motionBezier
+    );
     const activeIds = new Set<string>();
 
     for (const emitter of settings.effects) {
@@ -474,7 +486,7 @@ export class ProceduralSoundEngine {
         this.voices.set(emitter.id, voice);
       }
 
-      const env = getEmitterEnvelope(emitter, progress);
+      const env = getEmitterEnvelope(emitter, progress, effectsBezier);
       const level = env * (emitter.intensity / 100) * Math.min(1.3, 0.7 + emitter.scale * 0.3);
       const pan = Math.max(-0.85, Math.min(0.85, (emitter.x - 0.5) * 1.6));
       voice.pannerNode.pan.setTargetAtTime(pan, now, 0.05);
