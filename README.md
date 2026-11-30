@@ -1,5 +1,7 @@
 # AvESLuTion Kinoframe
 
+> 🌐 **Part of the [avescheong Unified Ecosystem Hub](https://avescheong.github.io/GitHub_Aves_Cheong/)** — explore the live interactive map, 3D Cosmos, and all connected projects.
+
 An image-to-video animation studio with real-time HTML5 Canvas VFX, stereo procedural Web Audio, customizable cubic-Bézier easing curves, WebM video export, and optional server-side AI video generation.
 
 ## Highlights (v1.0.0)
