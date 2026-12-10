@@ -192,6 +192,13 @@ const VALID_DURATIONS = new Set([
 
 async function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '50mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -461,9 +468,16 @@ async function createApp() {
     const distDir = path.resolve(__dirname, 'dist');
     const publicDir = path.resolve(__dirname, 'public');
     if (fs.existsSync(publicDir)) {
-      app.use(express.static(publicDir));
+      app.use(express.static(publicDir, { maxAge: '7d' }));
     }
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(express.static(distDir, { maxAge: '1h' }));
     app.get('/{*splat}', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

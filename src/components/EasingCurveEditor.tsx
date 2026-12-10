@@ -69,7 +69,10 @@ export function EasingCurveEditor({
 }: EasingCurveEditorProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draggingHandle, setDraggingHandle] = useState<'p1' | 'p2' | null>(null);
-  const [previewPlaying, setPreviewPlaying] = useState(true);
+  const [previewPlaying, setPreviewPlaying] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
   const [previewT, setPreviewT] = useState(0);
 
   const cameraCurve = useMemo(
@@ -92,7 +95,7 @@ export function EasingCurveEditor({
 
   const [x1, y1, x2, y2] = activeCurve;
 
-  // Live looping motion preview dot (2.2s sweep + 0.45s hold at end so acceleration feels tangible)
+  // Live looping motion preview dot (pauses automatically when tab is hidden)
   useEffect(() => {
     if (!previewPlaying) return;
     let rafId = 0;
@@ -101,13 +104,33 @@ export function EasingCurveEditor({
     const activeMs = 2200;
 
     const tick = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
       const elapsed = (now - startMs) % cycleMs;
       const t = elapsed <= activeMs ? elapsed / activeMs : 1;
       setPreviewT(t);
       rafId = requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+
+    const onVis = () => {
+      if (!document.hidden && rafId === 0) {
+        rafId = requestAnimationFrame(tick);
+      } else if (document.hidden && rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVis);
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(tick);
+    }
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+    };
   }, [previewPlaying]);
 
   const matchedPreset = useMemo(

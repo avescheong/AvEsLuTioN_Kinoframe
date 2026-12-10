@@ -1,10 +1,13 @@
-import { Download, Play, Trash2 } from 'lucide-react';
+import { CloudUpload, Download, ExternalLink, Play, Trash2 } from 'lucide-react';
 import type { RenderedClip } from '../types';
 
 interface ExportsPanelProps {
   clips: RenderedClip[];
   activeClipId: string | null;
+  driveConnected: boolean;
+  isSyncingDrive: boolean;
   onPlayClip: (clip: RenderedClip) => void;
+  onUploadClipToDrive: (clip: RenderedClip) => void;
   onDeleteClip: (id: string) => void;
   onReturnToStage: () => void;
 }
@@ -12,19 +15,22 @@ interface ExportsPanelProps {
 export function ExportsPanel({
   clips,
   activeClipId,
+  driveConnected,
+  isSyncingDrive,
   onPlayClip,
+  onUploadClipToDrive,
   onDeleteClip,
   onReturnToStage,
 }: ExportsPanelProps) {
   return (
-    <section className="flex-1 px-6 py-8 max-w-6xl w-full mx-auto">
+    <main id="main-stage" className="flex-1 px-6 py-8 max-w-6xl w-full mx-auto">
       <div className="flex items-baseline justify-between gap-4 pb-5 border-b border-[#222229]">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#F4F4F6]">Rendered Exports</h1>
           <p className="text-sm text-[#8E8E9B] mt-1">
             {clips.length === 0
               ? 'Your rendered local WebM and AI-generated MP4 videos appear here.'
-              : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} ready for playback or download`}
+              : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} ready for playback, download, or Google Drive hosting`}
           </p>
         </div>
         <button
@@ -41,6 +47,7 @@ export function ExportsPanel({
           <img
             src="/assets/aistudio/aveslution-logo-cobalt_dd8bafcc.svg"
             alt="AvESLuTion Kinoframe"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="w-11 h-11 rounded-[10px] mx-auto mb-3.5 ring-1 ring-white/10"
           />
@@ -73,6 +80,8 @@ export function ExportsPanel({
                     <img
                       src={clip.thumbnailUrl}
                       alt={clip.title}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -81,6 +90,7 @@ export function ExportsPanel({
                       src={clip.videoUrl}
                       muted
                       playsInline
+                      preload="metadata"
                       className="w-full h-full object-cover"
                     />
                   )}
@@ -110,23 +120,50 @@ export function ExportsPanel({
                     </p>
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-[#222229] text-xs">
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#222229] text-xs">
                     <button
                       type="button"
                       onClick={() => onPlayClip(clip)}
-                      className="text-[#D4D4DC] hover:text-[#F4F4F6] font-medium transition-colors cursor-pointer"
+                      className="text-[#D4D4DC] hover:text-[#F4F4F6] font-medium transition-colors cursor-pointer whitespace-nowrap"
                     >
                       Open in Stage
                     </button>
 
                     <div className="flex items-center gap-3">
+                      {clip.driveWebViewLink ? (
+                        <a
+                          href={clip.driveWebViewLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[#93C5FD] hover:text-white font-medium transition-colors whitespace-nowrap"
+                        >
+                          <span>In Drive</span>
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isSyncingDrive}
+                          onClick={() => onUploadClipToDrive(clip)}
+                          title={
+                            driveConnected
+                              ? 'Host this video in your Google Drive vault'
+                              : 'Open Google Drive Vault to sign in and host'
+                          }
+                          className="inline-flex items-center gap-1 text-[#60A5FA] hover:text-[#93C5FD] font-medium transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Drive</span>
+                        </button>
+                      )}
+
                       <a
                         href={clip.videoUrl}
                         download={`${clip.title.replace(/\.[^.]+$/, '')}_${clip.aspectRatio.replace(':', 'x')}.${ext}`}
-                        className="inline-flex items-center gap-1 text-[#F2B705] hover:text-[#F7C734] font-medium transition-colors"
+                        className="inline-flex items-center gap-1 text-[#F2B705] hover:text-[#F7C734] font-medium transition-colors whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Download</span>
+                        <span>Save</span>
                       </a>
                       <button
                         type="button"
@@ -144,6 +181,6 @@ export function ExportsPanel({
           })}
         </div>
       )}
-    </section>
+    </main>
   );
 }

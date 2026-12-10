@@ -93,6 +93,8 @@ export function MediaBin({
                     <img
                       src={img.url}
                       alt={img.name}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() => setBrokenIds((prev) => ({ ...prev, [img.id]: true }))}
                       className="w-full h-full object-cover"

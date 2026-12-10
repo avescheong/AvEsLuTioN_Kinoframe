@@ -1,11 +1,13 @@
 import { Film, Loader2 } from 'lucide-react';
 import type { NavSection, StudioMode } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   activeNav: NavSection;
   onSelectNav: (nav: NavSection) => void;
   studioMode: StudioMode;
   exportsCount: number;
+  driveConnected: boolean;
   isBusy: boolean;
   busyLabel: string;
   onPrimaryAction: () => void;
@@ -17,6 +19,7 @@ export function TopBar({
   onSelectNav,
   studioMode,
   exportsCount,
+  driveConnected,
   isBusy,
   busyLabel,
   onPrimaryAction,
@@ -27,6 +30,7 @@ export function TopBar({
     { id: 'motion', label: 'Motion FX' },
     { id: 'ai', label: 'AI Video' },
     { id: 'exports', label: exportsCount > 0 ? `Exports (${exportsCount})` : 'Exports' },
+    { id: 'drive', label: driveConnected ? 'Drive Vault · On' : 'Drive Vault' },
   ];
 
   const ctaLabel = isBusy
@@ -37,7 +41,14 @@ export function TopBar({
 
   return (
     <>
-      <header className="sticky top-0 z-30 h-14 bg-[#0A0A0C]/95 backdrop-blur-sm border-b border-[#222229] px-6 flex items-center justify-between gap-8">
+      <a
+        href="#main-stage"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-2 focus:rounded-md focus:bg-[#F2B705] focus:text-[#0A0A0C] focus:text-xs focus:font-semibold"
+      >
+        Skip to main studio
+      </a>
+
+      <header className="sticky top-0 z-30 h-14 bg-[#0A0A0C]/95 backdrop-blur-sm border-b border-[#222229] px-6 flex items-center justify-between gap-6">
         {/* Zone 1: Single-line brand mark & wordmark */}
         <button
           type="button"
@@ -47,6 +58,7 @@ export function TopBar({
           <img
             src="/assets/aistudio/aveslution-logo-cobalt_dd8bafcc.svg"
             alt="AvESLuTion logo"
+            fetchPriority="high"
             referrerPolicy="no-referrer"
             className="w-7 h-7 rounded-[7px] shrink-0 ring-1 ring-white/10"
           />
@@ -56,13 +68,14 @@ export function TopBar({
         </button>
 
         {/* Zone 2: Clean single-line navigation links */}
-        <nav aria-label="Studio navigation" className="hidden md:flex items-center gap-7 text-sm font-medium">
+        <nav aria-label="Studio navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
           {navItems.map((item) => {
             const isActive = activeNav === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => onSelectNav(item.id)}
                 className={`relative py-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F2B705] ${
                   isActive ? 'text-[#F4F4F6]' : 'text-[#8E8E9B] hover:text-[#D4D4DC]'
@@ -77,8 +90,9 @@ export function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Optional PWA Install + Single Primary Action */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={onPrimaryAction}
@@ -95,7 +109,7 @@ export function TopBar({
         </div>
       </header>
 
-      {/* Non-sticky mobile navigation row so mobile never loses access to Exports or AI Video */}
+      {/* Non-sticky mobile navigation row */}
       <nav
         aria-label="Mobile studio navigation"
         className="md:hidden flex items-center justify-between gap-2 px-4 py-2 bg-[#0E0E12] border-b border-[#222229] text-xs font-medium overflow-x-auto"
@@ -106,6 +120,7 @@ export function TopBar({
             <button
               key={item.id}
               type="button"
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => onSelectNav(item.id)}
               className={`px-2.5 py-1.5 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isActive ? 'bg-[#1E1E27] text-[#F2B705]' : 'text-[#8E8E9B] hover:text-[#F4F4F6]'

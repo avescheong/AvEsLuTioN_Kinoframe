@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { X } from 'lucide-react';
+import { DriveVaultPanel } from './components/DriveVaultPanel';
 import { ExportsPanel } from './components/ExportsPanel';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { StageViewport } from './components/StageViewport';
 import { TopBar } from './components/TopBar';
 import { getEffectCatalogItem } from './data/effectsCatalog';
@@ -19,12 +23,34 @@ import {
 } from './engine/motionCanvas';
 import { buildAutoStageChoreography } from './engine/sceneAnalyzer';
 import type { SceneAnalysis } from './engine/sceneAnalyzer';
+import {
+  clearDriveAccessToken,
+  getDriveAccessToken,
+  initGoogleAuth,
+  signInWithGoogleDrive,
+  signOutGoogleDrive,
+} from './services/googleAuth';
+import {
+  buildStandaloneSelfHostedHtml,
+  deleteDriveFile,
+  downloadDriveFileBlob,
+  downloadDrivePresets,
+  downloadDriveProjectBundle,
+  DriveAuthExpiredError,
+  ensureDriveVault,
+  listDriveVaultFiles,
+  uploadDriveFile,
+  type DriveVaultFolders,
+} from './services/googleDrive';
 import type {
   AiVideoSettings,
   AutoStageStyle,
   BrowserInspectorTab,
+  DriveVaultFile,
   EffectEmitter,
   EffectType,
+  EmbeddedSourceAsset,
+  KinoframeProjectBundle,
   MotionPreset,
   MotionSettings,
   NavSection,
@@ -185,6 +211,15 @@ export default function App() {
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
+  // Google Drive closed-loop self-hosting vault state (token strictly in memory via googleAuth.ts)
+  const [driveUser, setDriveUser] = useState<User | null>(null);
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [isDriveSigningIn, setIsDriveSigningIn] = useState(false);
+  const [isDriveSyncing, setIsDriveSyncing] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveFolders, setDriveFolders] = useState<DriveVaultFolders | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveVaultFile[]>([]);
+
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
     if (toastTimerRef.current !== null) {
@@ -241,6 +276,21 @@ export default function App() {
   useEffect(() => {
     saveCustomPresets(customPresets);
   }, [customPresets]);
+
+  // Monitor Firebase Auth state for Google Drive sign-in / sign-out lifecycle
+  useEffect(() => {
+    const unsub = initGoogleAuth(
+      (user) => {
+        setDriveUser(user);
+        setDriveConnected(true);
+      },
+      (user) => {
+        setDriveUser(user);
+        setDriveConnected(false);
+      }
+    );
+    return () => unsub();
+  }, []);
 
   const selectedImages = useMemo(
     () => images.filter((img) => img.selected),
@@ -305,7 +355,7 @@ export default function App() {
         return;
       }
 
-      if (studioMode !== 'browser' || activeNav === 'exports' || activeClipId) return;
+      if (studioMode !== 'browser' || activeNav === 'exports' || activeNav === 'drive' || activeClipId) return;
 
       if (event.code === 'Space') {
         event.preventDefault();
@@ -348,7 +398,7 @@ export default function App() {
 
   const handleChangeBrowserTab = (tab: BrowserInspectorTab) => {
     setBrowserTab(tab);
-    if (studioMode === 'browser' && activeNav !== 'exports') {
+    if (studioMode === 'browser' && activeNav !== 'exports' && activeNav !== 'drive') {
       setActiveNav(tab === 'camera' ? 'motion' : 'stage');
     }
   };
@@ -924,10 +974,448 @@ export default function App() {
     }
   };
 
+  // --- Google Drive Closed-Loop Self-Hosting Handlers ---
+  const handleDriveError = useCallback((err: unknown, fallback: string) => {
+    if (err instanceof DriveAuthExpiredError) {
+      clearDriveAccessToken();
+      setDriveConnected(false);
+      setDriveError(err.message);
+      return;
+    }
+    setDriveError(err instanceof Error ? err.message : fallback);
+  }, []);
+
+  const refreshDriveVaultWithToken = useCallback(
+    async (token: string, existingFolders?: DriveVaultFolders | null) => {
+      const folders = existingFolders ?? (await ensureDriveVault(token));
+      setDriveFolders(folders);
+      const files = await listDriveVaultFiles(token, folders);
+      setDriveFiles(files);
+      return folders;
+    },
+    []
+  );
+
+  const handleDriveSignIn = async () => {
+    setDriveError(null);
+    setIsDriveSigningIn(true);
+    try {
+      const { user, accessToken } = await signInWithGoogleDrive();
+      setDriveUser(user);
+      setDriveConnected(true);
+      setIsDriveSyncing(true);
+      await refreshDriveVaultWithToken(accessToken);
+      showToast('Connected to AvESLuTion Kinoframe Drive Vault');
+    } catch (err) {
+      handleDriveError(err, 'Unable to sign in to Google Drive.');
+    } finally {
+      setIsDriveSigningIn(false);
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handleDriveSignOut = async () => {
+    await signOutGoogleDrive();
+    setDriveUser(null);
+    setDriveConnected(false);
+    setDriveFolders(null);
+    setDriveFiles([]);
+    setDriveError(null);
+    showToast('Disconnected from Google Drive');
+  };
+
+  const handleRefreshDriveVault = async () => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      await refreshDriveVaultWithToken(token, driveFolders);
+      showToast('Synced Google Drive Vault');
+    } catch (err) {
+      handleDriveError(err, 'Failed to sync Google Drive Vault.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const buildCurrentProjectBundle = async (projectName: string): Promise<KinoframeProjectBundle> => {
+    const assets: EmbeddedSourceAsset[] = await Promise.all(
+      images.slice(0, 6).map(async (img) => {
+        const { data, mimeType } = await urlToBase64Payload(img.url, img.mimeType);
+        return {
+          id: img.id,
+          name: img.name,
+          mimeType,
+          dataUrl: `data:${mimeType};base64,${data}`,
+          selected: img.selected,
+        };
+      })
+    );
+    return {
+      schemaVersion: '1.0',
+      app: 'AvESLuTion Kinoframe',
+      projectName,
+      savedAt: Date.now(),
+      motionSettings,
+      customPresets,
+      assets,
+    };
+  };
+
+  const handleSaveProjectToDrive = async (projectName: string, overwriteFileId?: string) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      const folders = driveFolders ?? (await ensureDriveVault(token));
+      setDriveFolders(folders);
+      const bundle = await buildCurrentProjectBundle(projectName);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const fileName = `${projectName.replace(/[^a-z0-9_-]+/gi, '_')}.kinoframe.json`;
+      await uploadDriveFile(token, {
+        name: fileName,
+        mimeType: 'application/json',
+        blob,
+        folderId: folders.subfolders.projects,
+        category: 'projects',
+        existingFileId: overwriteFileId,
+      });
+      await refreshDriveVaultWithToken(token, folders);
+      showToast(overwriteFileId ? `Updated "${fileName}" in Google Drive` : `Saved "${fileName}" to Google Drive`);
+    } catch (err) {
+      handleDriveError(err, 'Failed to save project bundle to Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handleLoadProjectFromDrive = async (file: DriveVaultFile) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      const bundle = await downloadDriveProjectBundle(token, file.id);
+      if (bundle.assets.length > 0) {
+        const restoredImages: SourceImage[] = bundle.assets.map((asset, idx) => ({
+          id: asset.id || `drive-img-${Date.now()}-${idx}`,
+          name: asset.name,
+          url: asset.dataUrl,
+          mimeType: asset.mimeType,
+          selected: asset.selected,
+        }));
+        if (!restoredImages.some((i) => i.selected)) {
+          restoredImages[0].selected = true;
+        }
+        setImages(restoredImages);
+      }
+      updateMotionWithHistory(() => ({
+        ...INITIAL_MOTION_SETTINGS,
+        ...bundle.motionSettings,
+        effects: cloneEffectsWithFreshIds(bundle.motionSettings.effects || []),
+      }));
+      if (Array.isArray(bundle.customPresets) && bundle.customPresets.length > 0) {
+        setCustomPresets((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const merged = [...prev];
+          for (const preset of bundle.customPresets) {
+            if (!existingIds.has(preset.id)) merged.push(preset);
+          }
+          return merged;
+        });
+      }
+      setActiveClipId(null);
+      setStudioMode('browser');
+      setActiveNav('stage');
+      showToast(`Loaded "${bundle.projectName || file.name}" from Google Drive`);
+    } catch (err) {
+      handleDriveError(err, 'Failed to load project bundle from Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handleSyncPresetsToDrive = async (overwriteFileId?: string) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      const folders = driveFolders ?? (await ensureDriveVault(token));
+      setDriveFolders(folders);
+      const payload = {
+        schemaVersion: '1.0',
+        app: 'AvESLuTion Kinoframe',
+        updatedAt: Date.now(),
+        presets: customPresets,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      await uploadDriveFile(token, {
+        name: 'kinoframe-presets.json',
+        mimeType: 'application/json',
+        blob,
+        folderId: folders.subfolders.presets,
+        category: 'presets',
+        existingFileId: overwriteFileId,
+      });
+      await refreshDriveVaultWithToken(token, folders);
+      showToast('Backed up custom presets to Google Drive');
+    } catch (err) {
+      handleDriveError(err, 'Failed to back up presets to Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handleImportPresetsFromDrive = async (file: DriveVaultFile) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      const incoming = await downloadDrivePresets(token, file.id);
+      setCustomPresets((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const next = [...prev];
+        for (const preset of incoming) {
+          if (!seen.has(preset.id)) next.push(preset);
+        }
+        return next;
+      });
+      showToast(`Imported ${incoming.length} preset(s) from Google Drive`);
+    } catch (err) {
+      handleDriveError(err, 'Failed to import presets from Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handleUploadClipToDrive = async (clip: RenderedClip) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setActiveNav('drive');
+      showToast('Sign in to Google Drive to host your exported video');
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      const folders = driveFolders ?? (await ensureDriveVault(token));
+      setDriveFolders(folders);
+      const res = await fetch(clip.videoUrl);
+      if (!res.ok) throw new Error('Unable to read rendered video blob for upload.');
+      const blob = await res.blob();
+      const ext = clip.mimeType.includes('mp4') ? 'mp4' : 'webm';
+      const safeName = `${clip.title.replace(/[^a-z0-9_-]+/gi, '_')}.${ext}`;
+      const uploaded = await uploadDriveFile(token, {
+        name: safeName,
+        mimeType: clip.mimeType || 'video/webm',
+        blob,
+        folderId: folders.subfolders.exports,
+        category: 'exports',
+      });
+      setClips((prev) =>
+        prev.map((c) =>
+          c.id === clip.id
+            ? { ...c, driveFileId: uploaded.id, driveWebViewLink: uploaded.webViewLink }
+            : c
+        )
+      );
+      await refreshDriveVaultWithToken(token, folders);
+      showToast(`Hosted "${safeName}" in Google Drive`);
+    } catch (err) {
+      handleDriveError(err, 'Failed to upload clip to Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handlePlayDriveVideo = async (file: DriveVaultFile) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      const blob = await downloadDriveFileBlob(token, file.id);
+      const url = URL.createObjectURL(blob);
+      const streamedClip: RenderedClip = {
+        id: `drive-${file.id}`,
+        title: file.name,
+        source: 'browser',
+        videoUrl: url,
+        mimeType: file.mimeType || 'video/webm',
+        aspectRatio: motionSettings.aspectRatio,
+        durationLabel: 'Drive',
+        resolutionLabel: 'Hosted',
+        hasAudio: true,
+        createdAt: Date.now(),
+        driveFileId: file.id,
+        driveWebViewLink: file.webViewLink,
+      };
+      setClips((prev) => [streamedClip, ...prev.filter((c) => c.id !== streamedClip.id)]);
+      setActiveClipId(streamedClip.id);
+      setStudioMode('browser');
+      setActiveNav('stage');
+      showToast(`Streaming "${file.name}" from Google Drive`);
+    } catch (err) {
+      handleDriveError(err, 'Failed to stream video from Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const generateStandalonePlayerHtmlBlob = async (
+    clip?: RenderedClip
+  ): Promise<{ fileName: string; blob: Blob }> => {
+    const baseTitle =
+      clip?.title || selectedImages[0]?.name.replace(/\.[^.]+$/, '') || 'AvESLuTion_Kinoframe_Scene';
+    let mediaDataUrl = '';
+    let mediaKind: 'video' | 'image' = 'image';
+    let mediaMimeType = 'image/png';
+    let aspectRatio = motionSettings.aspectRatio;
+    let durationLabel = `${motionSettings.durationSec}s`;
+    const dims = getCanvasDimensions(motionSettings.aspectRatio, motionSettings.exportResolution ?? '720p');
+    let resolutionLabel = `${dims.width}×${dims.height}`;
+
+    if (clip) {
+      const payload = await urlToBase64Payload(clip.videoUrl, clip.mimeType);
+      mediaDataUrl = `data:${payload.mimeType};base64,${payload.data}`;
+      mediaKind = 'video';
+      mediaMimeType = payload.mimeType;
+      aspectRatio = clip.aspectRatio;
+      durationLabel = clip.durationLabel;
+      resolutionLabel = clip.resolutionLabel;
+    } else if (loadedElements.length > 0) {
+      mediaDataUrl = await captureStillSnapshot(loadedElements, 0, motionSettings);
+      mediaKind = 'image';
+      mediaMimeType = 'image/png';
+    } else if (selectedImages[0]) {
+      const payload = await urlToBase64Payload(selectedImages[0].url, selectedImages[0].mimeType);
+      mediaDataUrl = `data:${payload.mimeType};base64,${payload.data}`;
+      mediaKind = 'image';
+      mediaMimeType = payload.mimeType;
+    }
+
+    const summaryPayload = {
+      schemaVersion: '1.0',
+      app: 'AvESLuTion Kinoframe',
+      projectName: baseTitle,
+      savedAt: Date.now(),
+      motionSettings,
+    };
+
+    const html = buildStandaloneSelfHostedHtml({
+      title: baseTitle,
+      aspectRatio,
+      durationLabel,
+      resolutionLabel,
+      mediaDataUrl,
+      mediaKind,
+      mediaMimeType,
+      projectSummaryJson: JSON.stringify(summaryPayload, null, 2),
+    });
+
+    const safeFileName = `${baseTitle.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 60)}_player.html`;
+    return {
+      fileName: safeFileName,
+      blob: new Blob([html], { type: 'text/html;charset=utf-8' }),
+    };
+  };
+
+  const handlePublishStandalonePlayerToDrive = async (
+    clip?: RenderedClip,
+    overwriteFileId?: string
+  ) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      const folders = driveFolders ?? (await ensureDriveVault(token));
+      setDriveFolders(folders);
+      const { fileName, blob } = await generateStandalonePlayerHtmlBlob(clip);
+      await uploadDriveFile(token, {
+        name: fileName,
+        mimeType: 'text/html',
+        blob,
+        folderId: folders.subfolders.players,
+        category: 'players',
+        existingFileId: overwriteFileId,
+      });
+      await refreshDriveVaultWithToken(token, folders);
+      showToast(`Published standalone player "${fileName}" to Google Drive`);
+    } catch (err) {
+      handleDriveError(err, 'Failed to publish standalone player to Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
+  const handleDownloadStandalonePlayerLocal = async (clip?: RenderedClip) => {
+    try {
+      const { fileName, blob } = await generateStandalonePlayerHtmlBlob(clip);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Downloaded standalone HTML player "${fileName}"`);
+    } catch {
+      showToast('Unable to build standalone HTML player');
+    }
+  };
+
+  const handleDeleteDriveFile = async (file: DriveVaultFile) => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      return;
+    }
+    setDriveError(null);
+    setIsDriveSyncing(true);
+    try {
+      await deleteDriveFile(token, file.id);
+      setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
+      showToast(`Deleted "${file.name}" from Google Drive`);
+    } catch (err) {
+      handleDriveError(err, 'Failed to delete file from Google Drive.');
+    } finally {
+      setIsDriveSyncing(false);
+    }
+  };
+
   const isBusy = isRenderingLocal || isGeneratingAi;
   const busyLabel = isRenderingLocal
     ? `Rendering ${localRenderProgress}%`
     : 'Generating...';
+  const defaultProjectName =
+    selectedImages[0]?.name.replace(/\.[^.]+$/, '') || 'AvESLuTion_Kinoframe_Scene';
 
   return (
     <div className="min-h-screen bg-[#0A0A0C] text-[#F4F4F6] flex flex-col">
@@ -936,6 +1424,7 @@ export default function App() {
         onSelectNav={handleSelectNav}
         studioMode={studioMode}
         exportsCount={clips.length}
+        driveConnected={driveConnected}
         isBusy={isBusy}
         busyLabel={busyLabel}
         canRunPrimaryAction={selectedImages.length > 0}
@@ -952,12 +1441,41 @@ export default function App() {
         <ExportsPanel
           clips={clips}
           activeClipId={activeClipId}
+          driveConnected={driveConnected}
+          isSyncingDrive={isDriveSyncing}
           onPlayClip={handlePlayClipFromExports}
+          onUploadClipToDrive={handleUploadClipToDrive}
           onDeleteClip={handleDeleteClip}
           onReturnToStage={() => setActiveNav('stage')}
         />
+      ) : activeNav === 'drive' ? (
+        <DriveVaultPanel
+          user={driveUser}
+          isConnected={driveConnected}
+          isSigningIn={isDriveSigningIn}
+          isSyncing={isDriveSyncing}
+          driveError={driveError}
+          vaultFolderUrl={driveFolders?.rootWebViewLink ?? null}
+          vaultFiles={driveFiles}
+          defaultProjectName={defaultProjectName}
+          customPresetsCount={customPresets.length}
+          clips={clips}
+          onSignIn={handleDriveSignIn}
+          onSignOut={handleDriveSignOut}
+          onRefreshVault={handleRefreshDriveVault}
+          onSaveProjectToDrive={handleSaveProjectToDrive}
+          onLoadProjectFromDrive={handleLoadProjectFromDrive}
+          onSyncPresetsToDrive={handleSyncPresetsToDrive}
+          onImportPresetsFromDrive={handleImportPresetsFromDrive}
+          onUploadClipToDrive={handleUploadClipToDrive}
+          onPlayDriveVideo={handlePlayDriveVideo}
+          onPublishStandalonePlayer={handlePublishStandalonePlayerToDrive}
+          onDownloadStandalonePlayerLocal={handleDownloadStandalonePlayerLocal}
+          onDeleteDriveFile={handleDeleteDriveFile}
+          onReturnToStage={() => setActiveNav('stage')}
+        />
       ) : (
-        <main className="flex-1 flex flex-col lg:flex-row min-h-0">
+        <main id="main-stage" className="flex-1 flex flex-col lg:flex-row min-h-0">
           {/* Left/Center Main Cinema Stage + Multi-Track Timeline + Filmstrip */}
           <div className="flex-1 min-w-0 flex flex-col p-4 sm:p-5 lg:h-[calc(100vh-3.5rem)] lg:overflow-y-auto">
             {localError && (
@@ -1070,14 +1588,24 @@ export default function App() {
         </main>
       )}
 
-      {/* Quiet studio feedback toast */}
+      <OfflineIndicator />
+
+      {/* Quiet dismissible studio feedback toast */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-md bg-[#181820] border border-[#32323F] text-xs font-medium text-[#F4F4F6] shadow-lg"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-md bg-[#181820] border border-[#32323F] text-xs font-medium text-[#F4F4F6] shadow-lg inline-flex items-center gap-3"
         >
-          {toastMessage}
+          <span>{toastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            aria-label="Dismiss notification"
+            className="text-[#8E8E9B] hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
     </div>

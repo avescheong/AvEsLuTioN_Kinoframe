@@ -275,6 +275,7 @@ export function StageViewport({
   );
 
   // Live 60fps preview animation loop + synced procedural stereo audio
+  // Automatically suspends when tab is hidden or stage is scrolled off-screen (Modern Web Guidance)
   useEffect(() => {
     if (activeClip || studioMode !== 'browser') {
       soundEngineRef.current?.update(0, settingsRef.current, false);
@@ -284,8 +285,18 @@ export function StageViewport({
     let rafId = 0;
     let lastTs = performance.now();
     let lastUiSync = 0;
+    let isTabVisible = !document.hidden;
+    let isInViewport = true;
 
     const frame = (now: number) => {
+      if (!isTabVisible || !isInViewport) {
+        rafId = 0;
+        if (soundEngineRef.current && audioUnlockedRef.current) {
+          soundEngineRef.current.update(timeRef.current, settingsRef.current, false);
+        }
+        return;
+      }
+
       const dt = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
 
@@ -317,8 +328,48 @@ export function StageViewport({
       rafId = requestAnimationFrame(frame);
     };
 
-    rafId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(rafId);
+    const scheduleIfActive = () => {
+      if (isTabVisible && isInViewport && rafId === 0) {
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(frame);
+      } else if ((!isTabVisible || !isInViewport) && rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        if (soundEngineRef.current && audioUnlockedRef.current) {
+          soundEngineRef.current.update(timeRef.current, settingsRef.current, false);
+        }
+      }
+    };
+
+    const handleVisibility = () => {
+      isTabVisible = !document.hidden;
+      scheduleIfActive();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let observer: IntersectionObserver | null = null;
+    const observedNode = stageBoxRef.current;
+    if (observedNode && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (entry) {
+            isInViewport = entry.isIntersecting;
+            scheduleIfActive();
+          }
+        },
+        { rootMargin: '120px' }
+      );
+      observer.observe(observedNode);
+    }
+
+    scheduleIfActive();
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      observer?.disconnect();
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+    };
   }, [activeClip, studioMode, isRenderingLocal, canvasW, canvasH]);
 
   // Immediate redraw when paused and settings/images/compare split change

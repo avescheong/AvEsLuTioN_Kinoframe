@@ -2,7 +2,7 @@ export type AspectRatio = '16:9' | '9:16';
 
 export type StudioMode = 'browser' | 'ai';
 
-export type NavSection = 'stage' | 'motion' | 'ai' | 'exports';
+export type NavSection = 'stage' | 'motion' | 'ai' | 'exports' | 'drive';
 
 export type BrowserInspectorTab = 'effects' | 'camera' | 'presets';
 
@@ -141,4 +141,36 @@ export interface RenderedClip {
   prompt?: string;
   interactionId?: string;
   thumbnailUrl?: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+}
+
+export type DriveVaultCategory = 'projects' | 'exports' | 'players' | 'presets';
+
+export interface DriveVaultFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+  category: DriveVaultCategory;
+}
+
+export interface EmbeddedSourceAsset {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  selected: boolean;
+}
+
+export interface KinoframeProjectBundle {
+  schemaVersion: '1.0';
+  app: 'AvESLuTion Kinoframe';
+  projectName: string;
+  savedAt: number;
+  motionSettings: MotionSettings;
+  customPresets: MotionPreset[];
+  assets: EmbeddedSourceAsset[];
 }

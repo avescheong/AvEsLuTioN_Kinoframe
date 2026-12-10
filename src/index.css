@@ -7,10 +7,22 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: dark;
+    accent-color: #f2b705;
+  }
+
   html {
     font-family: var(--font-sans);
     background-color: #0a0a0c;
     color: #f4f4f6;
+    scrollbar-color: #4b4b5c #121216;
+    scrollbar-width: auto;
+  }
+
+  * {
+    scrollbar-color: #4b4b5c #121216;
+    scrollbar-width: auto;
   }
 
   h1, h2, h3, h4 {
@@ -18,14 +30,19 @@
   }
 }
 
-/* Custom studio range inputs */
+/* Custom studio range inputs with native focus-visible and high-contrast theming */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 4px;
   border-radius: 9999px;
   background: #27272f;
-  outline: none;
+  accent-color: #f2b705;
+}
+
+input[type="range"].studio-slider:focus-visible {
+  outline: 2px solid #f2b705;
+  outline-offset: 4px;
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb {
@@ -53,21 +70,124 @@ input[type="range"].studio-slider::-moz-range-thumb {
   cursor: pointer;
 }
 
-/* Subtle darkroom scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
+/* Native top-layer <dialog> with discrete entry/exit transitions per Modern Web Guidance */
+dialog.studio-dialog {
+  margin: auto;
+  padding: 0;
+  color: #f4f4f6;
   background: transparent;
+  border: none;
+  max-width: min(92vw, 30rem);
+  width: 100%;
+  overscroll-behavior: contain;
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+  transition:
+    opacity 180ms ease-out,
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    display 180ms allow-discrete,
+    overlay 180ms allow-discrete;
 }
 
-::-webkit-scrollbar-thumb {
-  background: #27272f;
-  border-radius: 9999px;
+dialog.studio-dialog[open] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #3a3a46;
+@starting-style {
+  dialog.studio-dialog[open] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+dialog.studio-dialog::backdrop {
+  background-color: rgb(4 4 8 / 0%);
+  backdrop-filter: blur(0px);
+  transition:
+    background-color 180ms ease-out,
+    backdrop-filter 180ms ease-out,
+    display 180ms allow-discrete,
+    overlay 180ms allow-discrete;
+}
+
+dialog.studio-dialog[open]::backdrop {
+  background-color: rgb(4 4 8 / 72%);
+  backdrop-filter: blur(4px);
+}
+
+@starting-style {
+  dialog.studio-dialog[open]::backdrop {
+    background-color: rgb(4 4 8 / 0%);
+    backdrop-filter: blur(0px);
+  }
+}
+
+/* Official Sign in with Google button styling */
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
+  background-color: #ffffff;
+  border: 1px solid #747775;
+  border-radius: 6px;
+  box-sizing: border-box;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: "Roboto", var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  height: 38px;
+  letter-spacing: 0.2px;
+  outline: none;
+  padding: 0 14px;
+  position: relative;
+  text-align: center;
+  transition: background-color 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+  vertical-align: middle;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  background-color: #f8f9fa;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 30%), 0 1px 3px 1px rgb(0 0 0 / 15%);
+}
+
+.gsi-material-button:focus-visible {
+  outline: 2px solid #f2b705;
+  outline-offset: 2px;
+}
+
+.gsi-material-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.gsi-material-button-content-wrapper {
+  align-items: center;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  height: 100%;
+  justify-content: center;
+  gap: 10px;
+}
+
+.gsi-material-button-icon {
+  height: 18px;
+  width: 18px;
+  min-width: 18px;
+}
+
+/* Respect user reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  dialog.studio-dialog,
+  dialog.studio-dialog::backdrop,
+  input[type="range"].studio-slider::-webkit-slider-thumb {
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -454,6 +454,7 @@ export function InspectorPanel({
                                 value={editingEffectName}
                                 onChange={(e) => setEditingEffectName(e.target.value)}
                                 onKeyDown={(e) => {
+                                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                   if (e.key === 'Enter') commitEffectRename(emitter.id);
                                   if (e.key === 'Escape') setEditingEffectId(null);
                                 }}
@@ -1103,6 +1104,7 @@ export function InspectorPanel({
                     value={newPresetName}
                     onChange={(e) => setNewPresetName(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter') handleSavePresetSubmit();
                     }}
                     placeholder="e.g. Boss Fight Thunder"
@@ -1150,6 +1152,7 @@ export function InspectorPanel({
                                   value={editingPresetName}
                                   onChange={(e) => setEditingPresetName(e.target.value)}
                                   onKeyDown={(e) => {
+                                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                     if (e.key === 'Enter') commitPresetRename(preset.id);
                                     if (e.key === 'Escape') setEditingPresetId(null);
                                   }}
