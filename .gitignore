@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dev-dist/
 release/
 coverage/
 .aistudio/
@@ -8,3 +9,4 @@ coverage/
 *.log
 .env*
 !.env.example
+firebase-applet-config.json

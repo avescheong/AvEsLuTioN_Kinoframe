@@ -1,17 +1,46 @@
-import { getApps, initializeApp } from 'firebase/app';
+import { getApps, initializeApp, type FirebaseOptions } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  type Auth,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+const firebaseConfig: FirebaseOptions = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || '',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || '',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || '',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || '',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || '',
+};
+
+/** Returns true when required Firebase Web App env vars are configured. */
+export function isFirebaseConfigured(): boolean {
+  return Boolean(
+    firebaseConfig.apiKey &&
+      firebaseConfig.authDomain &&
+      firebaseConfig.projectId &&
+      firebaseConfig.appId
+  );
+}
+
+let cachedAuth: Auth | null = null;
+
+function getFirebaseAuth(): Auth | null {
+  if (!isFirebaseConfigured()) {
+    return null;
+  }
+  if (!cachedAuth) {
+    const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+    cachedAuth = getAuth(app);
+  }
+  return cachedAuth;
+}
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
@@ -27,6 +56,13 @@ export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: (user: User | null) => void
 ): () => void {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    cachedAccessToken = null;
+    onAuthFailure?.(null);
+    return () => {};
+  }
+
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
       if (cachedAccessToken) {
@@ -43,6 +79,13 @@ export function initGoogleAuth(
 }
 
 export async function signInWithGoogleDrive(): Promise<{ user: User; accessToken: string }> {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    throw new Error(
+      'Firebase is not configured. Set VITE_FIREBASE_* variables in .env (see .env.example) using a restricted Firebase Web API key.'
+    );
+  }
+
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
@@ -67,5 +110,8 @@ export function clearDriveAccessToken(): void {
 
 export async function signOutGoogleDrive(): Promise<void> {
   cachedAccessToken = null;
-  await auth.signOut();
+  const auth = getFirebaseAuth();
+  if (auth) {
+    await auth.signOut();
+  }
 }
